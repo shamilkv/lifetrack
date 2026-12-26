@@ -66,3 +66,10 @@ background:var(--card);border-right:1px solid var(--border);padding:12px;overflo
 #modalRoot .overlay{align-items:center}}
 @media print{#topbar,#bottomNav,#sideNav,#quickAdd,.btn{display:none!important}
 body{padding:0;background:#fff}.card{box-shadow:none;break-inside:avoid}}
+.quick-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.quick-actions .btn{flex:1 1 30%;padding:14px 10px;font-size:14px;border-radius:14px}
+.btn{min-height:44px}.btn.small{min-height:36px}
+#bottomNav button{min-height:48px;font-size:12px}
+input,select,textarea{min-height:44px;font-size:16px}
+@media(max-width:640px){.grid{grid-template-columns:1fr 1fr}.kpi{font-size:20px}
+#globalSearch{min-width:90px}.brand small{display:none}}

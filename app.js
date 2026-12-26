@@ -21,6 +21,53 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>(
   {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function inr(v){return '₹'+Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:0});}
 function aed(v){return 'AED '+Number(v||0).toLocaleString('en-IN',{maximumFractionDigits:0});}
+function money(v,cur){return cur==='AED'?aed(v):inr(v);}
+function accountLabel(a){return (a.nickname||a.name||a.bankName||'Account')+
+  (a.bankName&&a.nickname?' · '+a.bankName:'')+' ('+a.currency+(a.last4?' ••'+a.last4:'')+')';}
+function accountOptions(currency){
+  const list=alive('accounts').filter(a=>!a.archived);
+  const sorted=list.slice().sort((x,y)=>
+    ((y.currency===currency)-(x.currency===currency))||((y.isPrimary?1:0)-(x.isPrimary?1:0)));
+  return [{value:'',label:'No account (legacy / unlinked)'}].concat(
+    sorted.map(a=>({value:a.id,label:accountLabel(a)+(a.isPrimary?' ★ primary':'')})));}
+function accountName(id){const a=records.find(r=>r.id===id);return a?accountLabel(a):'';}
+function availableCashINR(){const sum=C.accountsSummary(records,settings);
+  return sum.hasActiveAccounts?sum.combinedINR:settings.currentSavings;}
+function suggestionsCard(limit){
+  const dismissed=new Set(alive('insights').filter(r=>r.status!=='open').map(r=>r.insightId));
+  const items=C.accountSuggestions(records,settings).filter(i=>!dismissed.has(i.id));
+  const show=limit?items.slice(0,limit):items;
+  if(!show.length)return '';
+  return `<div class="card"><h2>💡 Suggestions — what to enter next</h2>${
+    show.map(i=>`<div class="row"><span><strong>${esc(i.title)}</strong><br>
+      <span class="note">${esc(i.action)}</span></span>
+      <span><button class="btn small ghost" onclick="markInsight('${i.id}','done')">Done</button>
+      <button class="btn small ghost" onclick="markInsight('${i.id}','dismissed')">Dismiss</button></span></div>`).join('')}
+    ${limit&&items.length>limit?`<button class="btn small secondary" onclick="go('accounts')">See all ${items.length} suggestions</button>`:''}</div>`;}
+function converterCard(){
+  return `<div class="card"><h2>AED ⇄ INR converter</h2>
+  <div class="form-grid">
+    <div><label>Amount</label><input id="convAmt" type="number" value="1000" oninput="convCalc()"></div>
+    <div><label>From</label><select id="convFrom" onchange="convCalc()">
+      <option>AED</option><option>INR</option></select></div>
+    <div><label>Rate (₹ per AED)</label><input id="convRate" type="number" step="0.01"
+      value="${settings.aedRate}" oninput="convCalc()"></div>
+    <div><label>Fee / spread % (optional)</label><input id="convFee" type="number" step="0.1"
+      value="0" oninput="convCalc()"></div>
+  </div><div id="convOut" class="kpi" style="font-size:20px"></div>
+  <p class="note">Rate defaults to your Settings rate (₹${settings.aedRate}). Changing it here only
+  affects this calculation — recorded transactions always keep their frozen rate.</p></div>`;}
+function convCalc(){
+  const amt=C.num(document.getElementById('convAmt').value);
+  const from=document.getElementById('convFrom').value;
+  const to=from==='AED'?'INR':'AED';
+  const rate=C.num(document.getElementById('convRate').value);
+  const fee=C.num(document.getElementById('convFee').value);
+  const r=C.convertCurrency(amt,from,to,rate,fee,0);
+  document.getElementById('convOut').innerHTML=
+    money(r.amount,from)+' → <span class="pos">'+money(r.net,to)+'</span>'+
+    `<div class="note">Gross ${money(r.gross,to)}${r.fee?' · fee/spread −'+money(r.fee,to):''}
+     · effective rate ${r.effectiveRate} ${to} per ${from}</div>`;}
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;
   t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600);}
 function logAudit(action,detail){audit.unshift({id:uid(),at:nowISO(),action,detail});
@@ -112,7 +159,7 @@ async function syncNow(){
 window.addEventListener('online',renderSyncPill);
 window.addEventListener('offline',renderSyncPill);
 /* ---- navigation / shared UI ---- */
-const NAV=[['dashboard','⌂ Home'],['transactions','⇄ Txns'],['income','↓ Income'],
+const NAV=[['dashboard','⌂ Home'],['accounts','▣ Accounts'],['cards','💳 Cards'],['gold','✦ Gold'],['inbox','📥 Inbox'],['transactions','⇄ Txns'],['income','↓ Income'],
 ['expenses','↑ Expenses'],['budget','▦ Budget'],['calendar','▤ Calendar'],
 ['goals','◎ Goals'],['networth','◈ Net Worth'],['waypoint','✈ Waypoint'],
 ['property','⌂ Property'],['marriage','♥ Marriage'],['emergency','⛨ Emergency'],
@@ -144,7 +191,9 @@ function recordForm(collection,fields,existing,title,onSave){
   formCtx={collection,fields,existing:existing||{},onSave};
   const inputs=fields.map(f=>{const v=existing?existing[f.key]:f.default;
     if(f.type==='select')return `<div><label>${f.label}</label><select id="f_${f.key}">${
-      f.options.map(o=>`<option ${o===v?'selected':''}>${o}</option>`).join('')}</select></div>`;
+      f.options.map(o=>{const val=(o&&typeof o==='object')?o.value:o;
+        const lab=(o&&typeof o==='object')?o.label:o;
+        return `<option value="${esc(val)}" ${String(val)===String(v==null?'':v)?'selected':''}>${esc(lab)}</option>`;}).join('')}</select></div>`;
     if(f.type==='checkbox')return `<div><label><input type="checkbox" id="f_${f.key}" ${v?'checked':''} style="width:auto"> ${f.label}</label></div>`;
     return `<div><label>${f.label}</label><input id="f_${f.key}" type="${f.type||'text'}"
       value="${esc(v==null?'':v)}" ${f.step?`step="${f.step}"`:''}></div>`;}).join('');
@@ -169,13 +218,16 @@ function viewDashboard(){
   const exp=txns.filter(r=>r.type==='expense'&&monthKey(r.date)===m).reduce((s,r)=>s+txnINR(r),0);
   const wp=C.waypointSummary(records);
   const nw=C.netWorth(records,settings);
-  const cash=nw.cash>0?nw.cash:settings.currentSavings;
+  const acct=C.accountsSummary(records,settings);
+  const cash=acct.hasActiveAccounts?acct.combinedINR:(nw.cash>0?nw.cash:settings.currentSavings);
   const em=C.emergencyStatus(allocFor('emergency')||Math.min(cash,settings.emergencyTarget),
     settings.emergencyTarget,settings.monthlyEssentials);
   const marriageSaved=allocFor('marriage');
   const months=C.monthsBetween(new Date(),settings.marriageDate);
   const upcoming=alive('calendar').filter(r=>r.date>=new Date().toISOString().slice(0,10))
-    .sort((a,b)=>a.date.localeCompare(b.date)).slice(0,5);
+    .map(r=>({date:r.date,title:r.title,amount:r.amount}))
+    .concat(C.cardsSummary(records,settings).dues.map(d=>({date:d.date,title:d.title,amount:d.amountINR})))
+    .sort((a,b)=>a.date.localeCompare(b.date)).slice(0,6);
   const last6=[];for(let i=5;i>=0;i--){const d=new Date();d.setMonth(d.getMonth()-i);
     const k=d.toISOString().slice(0,7);
     last6.push(txns.filter(r=>monthKey(r.date)===k)
@@ -184,15 +236,48 @@ function viewDashboard(){
   <p class="sub">${esc(settings.currentRole)} → ${esc(settings.relocateTo)} (${settings.relocateYear}) ·
   UAE salary ${aed(settings.uaeSalaryAED)}/mo (food + accommodation provided), saving ${aed(settings.uaeSavingsLowAED)}–${aed(settings.uaeSavingsHighAED)}, ~${settings.uaeMonthsLeft} months left.
   AED rate ${inr(settings.aedRate)} <em>(estimate, editable)</em>. INR is primary.</p>
+  <div class="quick-actions">
+    <button class="btn" onclick="editTxn()">＋ Expense</button>
+    <button class="btn" onclick="editIncome()">＋ Income</button>
+    <button class="btn secondary" onclick="editTransfer()">⇄ Transfer</button>
+    <button class="btn secondary" onclick="editCardPayment()">💳 Card payment</button>
+    <button class="btn secondary" onclick="editGoldPurchase()">✦ Gold purchase</button>
+    <button class="btn ghost" onclick="go('inbox')">📥 Import alerts</button>
+  </div>
   <div class="grid">
-    ${kpi('Cash / savings',inr(cash),'Starting savings '+inr(settings.currentSavings)+' · debts '+inr(settings.debts))}
-    ${kpi('Net worth (excl. gold)',inr(nw.netWorth),'Gold '+settings.goldGrams+'g kept separate — never counted as cash')}
+    ${kpi('Cash / savings',inr(cash),acct.hasActiveAccounts?
+      'All accounts combined · Settings savings figure no longer counted (no double-count)':
+      'Starting savings '+inr(settings.currentSavings)+' · debts '+inr(settings.debts)+' — add accounts for live balances')}
+    ${kpi('AED accounts',aed(acct.totalAED),'≈ '+inr(acct.totalAED*settings.aedRate)+' @ ₹'+settings.aedRate)}
+    ${kpi('INR accounts',inr(acct.totalINR),'≈ '+aed(settings.aedRate?acct.totalINR/settings.aedRate:0))}
+    ${kpi('Net worth (excl. gold)',inr(nw.netWorth),'≈ '+aed(nw.netWorthAED)+' · Gold '+settings.goldGrams+'g kept separate — never counted as cash')}
     ${kpi('This month',inr(inc-exp),'Income '+inr(inc)+' − expenses '+inr(exp))}
     ${kpi('Waypoint net profit',inr(wp.netProfit),'Revenue '+inr(wp.revenue)+' · costs '+inr(wp.costs)+' · pending '+inr(wp.pending))}
     ${kpi('Emergency fund',Math.round(em.pct)+'%','Target '+inr(em.effectiveTarget)+' · '+em.level)}
+    ${(()=>{const g=C.goldSummary(records,settings);
+      return kpi('Gold — all sources',g.totalGrams+'g',
+        'Value '+inr(g.totalValueINR)+' · invested '+inr(g.totalInvestedINR)+
+        ' · gain/loss '+inr(g.totalGainINR)+' · marriage '+g.marriageGrams+'g separate');})()}
+    ${(()=>{const cs=C.cardsSummary(records,settings);
+      return kpi('Cards + Tabby owed',inr(cs.outstandingINR),
+        cs.dues.length?'Next due '+cs.dues[0].date+' · '+esc(cs.dues[0].title):'No card dues');})()}
     ${kpi('Marriage Dec 2028',inr(marriageSaved)+' / '+inr(settings.marriageBudget),
       C.daysUntil(settings.marriageDate)+' days · need '+inr(C.requiredMonthly(settings.marriageBudget,marriageSaved,months))+'/mo')}
   </div>
+  ${acct.hasActiveAccounts?`<div class="card"><h2>Your accounts</h2>${
+    acct.rows.filter(r=>!r.account.archived).map(r=>`<div class="row">
+      <span>${esc(accountLabel(r.account))}${r.account.isPrimary?' <span class="tag">primary</span>':''}
+      ${r.account.isSalaryAccount?' <span class="tag">salary</span>':''}</span>
+      <strong class="${r.balance<0?'neg':''}">${money(r.balance,r.account.currency)}</strong></div>`).join('')}
+    <div class="row"><span><strong>Combined</strong></span>
+    <strong>${inr(acct.combinedINR)} · ${aed(acct.combinedAED)}</strong></div>
+    <button class="btn small secondary" onclick="go('accounts')">Manage accounts / transfer</button></div>`
+    :`<div class="card"><h2>🏦 Add your bank accounts</h2>
+      <p class="note">You use multiple accounts in AED and INR — add each one with today's balance
+      and LifeTrack will track live balances, remittances and true net worth.</p>
+      <button class="btn" onclick="editAccount()">＋ Add bank account</button></div>`}
+  ${converterCard()}
+  ${suggestionsCard(3)}
   <div class="card"><h2>Last 6 months net cashflow</h2>${lineChart(last6)}</div>
   <div class="card"><h2>Upcoming (planned ≠ actual)</h2>${upcoming.length?upcoming.map(r=>
     `<div class="row"><span>${esc(r.date)} · ${esc(r.title)}</span><strong>${inr(r.amount)}</strong></div>`).join('')
@@ -209,24 +294,42 @@ function allocFor(kind){const goals=alive('goals').filter(g=>g.kind===kind);
   return C.round2(alive('allocations').filter(a=>ids.includes(a.goalId))
     .reduce((s,a)=>s+C.num(a.amount),0));}
 /* ---- Transactions / Income / Expenses ---- */
-const TXN_FIELDS=[{key:'title',label:'Title'},{key:'type',label:'Type',type:'select',options:['income','expense','transfer']},
+function txnFields(){return [{key:'title',label:'Title'},
+ {key:'type',label:'Type',type:'select',options:['income','expense']},
  {key:'category',label:'Category'},{key:'date',label:'Date',type:'date'},
  {key:'currency',label:'Currency',type:'select',options:['INR','AED']},
  {key:'amountOriginal',label:'Amount (in chosen currency)',type:'number'},
+ {key:'accountId',label:'Bank account (money moved through)',type:'select',options:accountOptions()},
+ {key:'cardId',label:'OR paid by credit card / Tabby (bank unchanged)',type:'select',options:cardOptions()},
  {key:'aedRate',label:'AED→INR rate (frozen at record time)',type:'number',step:'0.01'},
- {key:'notes',label:'Notes'}];
+ {key:'notes',label:'Notes'}];}
+function cardOptions(){return [{value:'',label:'Not a card purchase'}].concat(
+  alive('cards').filter(c=>!c.archived).map(c=>({value:c.id,
+    label:cardLabel(c)})));}
+function cardLabel(c){return (c.nickname||c.issuer||'Card')+
+  (c.issuer&&c.nickname?' · '+c.issuer:'')+' ('+(c.kind==='tabby'?'Tabby':'Card')+' '+c.currency+
+  (c.last4?' ••'+c.last4:'')+')';}
 function txnSave(rec){ // freeze AED rate + INR value at record time
   if(rec.currency==='AED'){if(!rec.aedRate)rec.aedRate=settings.aedRate;
     rec.amountINR=C.convertAED(rec.amountOriginal,rec.aedRate);}
   else rec.amountINR=C.num(rec.amountOriginal);
-  rec.amount=rec.amountINR;return true;}
+  rec.amount=rec.amountINR;
+  if(rec.cardId&&rec.type==='expense'){rec.accountId='';
+    if(!rec.cardTxnId){const ct=upsertRecord({collection:'cardTransactions',kind:'purchase',
+      cardId:rec.cardId,date:rec.date,amount:rec.amountOriginal,currency:rec.currency,
+      aedRate:rec.aedRate,merchant:rec.title,category:rec.category,
+      notes:'From expense entry'});rec.cardTxnId=ct.id;}}
+  return true;}
 function editTxn(id){const r=records.find(x=>x.id===id);
-  recordForm('transactions',TXN_FIELDS,r?Object.assign({},r):{date:new Date().toISOString().slice(0,10),
-    currency:'INR',aedRate:settings.aedRate,type:'expense'},id?'Edit transaction':'Add transaction',txnSave);}
+  const prim=C.primaryAccount(records,'INR');
+  recordForm('transactions',txnFields(),r?Object.assign({},r):{date:new Date().toISOString().slice(0,10),
+    currency:'INR',aedRate:settings.aedRate,type:'expense',accountId:prim?prim.id:''},
+    id?'Edit transaction':'Add transaction',txnSave);}
 function txnTable(list){return list.length?`<table><tr><th>Date</th><th>Title</th><th>Category</th><th>Amount</th><th></th></tr>${
   list.sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(r=>`<tr>
   <td>${esc(r.date)}</td><td>${esc(r.title)}${r.demo?' <span class="tag">demo</span>':''}</td>
-  <td>${esc(r.category)}</td><td class="${r.type==='income'?'pos':'neg'}">${r.type==='income'?'+':'−'}${inr(txnINR(r))}
+  <td>${esc(r.category)}${r.accountId?`<div class="note">${esc(accountName(r.accountId))}</div>`:''}</td>
+  <td class="${r.type==='income'?'pos':'neg'}">${r.type==='income'?'+':'−'}${inr(txnINR(r))}
   ${r.currency==='AED'?`<div class="note">${aed(r.amountOriginal)} @ ₹${r.aedRate} (frozen)</div>`:''}</td>
   <td><button class="btn small ghost" onclick="editTxn('${r.id}')">Edit</button>${delBtn(r.id)}</td></tr>`).join('')}</table>`
   :'<p class="note">No records yet.</p>';}
@@ -235,23 +338,32 @@ function viewTransactions(){return `<h1>Transactions</h1><p class="sub">AED amou
   <div class="card">${txnTable(alive('transactions'))}</div>`;}
 function viewIncome(){
   const items=alive('income');const m=thisMonth();
-  const exp=items.filter(r=>monthKey(r.date)===m).reduce((s,r)=>s+C.num(r.expected),0);
-  const rec=items.filter(r=>monthKey(r.date)===m).reduce((s,r)=>s+C.num(r.received),0);
+  const toINR=r=>C.amountInCurrency(C.num(r.expected),r.currency||'INR','INR',C.num(r.aedRate)||settings.aedRate);
+  const toINRRec=r=>C.amountInCurrency(C.num(r.received),r.currency||'INR','INR',C.num(r.aedRate)||settings.aedRate);
+  const exp=items.filter(r=>monthKey(r.date)===m).reduce((s,r)=>s+toINR(r),0);
+  const rec=items.filter(r=>monthKey(r.date)===m).reduce((s,r)=>s+toINRRec(r),0);
   const a=C.incomeAchievement(exp,rec);
   return `<h1>Income</h1><p class="sub">Expected ≠ received. Only received money is real. SkyDays confirmed ${inr(settings.skyDaysConfirmed)}; ${inr(settings.skyDaysNegotiation)} negotiation and ${inr(settings.skyDaysStretch)} stretch are targets, never confirmed.</p>
   <div class="grid">${kpi('Expected (month)',inr(a.expected))}${kpi('Received',inr(a.received))}
   ${kpi('Pending',inr(a.pending))}${kpi('Achievement',a.pct+'%')}</div>${bar(a.pct)}
   <button class="btn" onclick="editIncome()">＋ Add income</button>
   <div class="card">${items.length?`<table><tr><th>Date</th><th>Source</th><th>Expected</th><th>Received</th><th>Status</th><th></th></tr>${
-    items.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.title)}</td><td>${inr(r.expected)}</td>
-    <td>${inr(r.received)}</td><td><span class="tag">${esc(r.status||'')}</span></td>
+    items.map(r=>`<tr><td>${esc(r.date)}</td><td>${esc(r.title)}${r.accountId?`<div class="note">${esc(accountName(r.accountId))}</div>`:''}</td>
+    <td>${money(r.expected,r.currency||'INR')}</td>
+    <td>${money(r.received,r.currency||'INR')}</td><td><span class="tag">${esc(r.status||'')}</span></td>
     <td><button class="btn small ghost" onclick="editIncome('${r.id}')">Edit</button>${delBtn(r.id)}</td></tr>`).join('')}</table>`
     :'<p class="note">No income records yet.</p>'}</div>`;}
-function editIncome(id){recordForm('income',[{key:'title',label:'Source'},
- {key:'date',label:'Date',type:'date'},{key:'expected',label:'Expected ₹',type:'number'},
- {key:'received',label:'Received ₹',type:'number'},
+function editIncome(id){const prim=C.primaryAccount(records,'INR');
+  recordForm('income',[{key:'title',label:'Source'},
+ {key:'date',label:'Date',type:'date'},
+ {key:'currency',label:'Currency',type:'select',options:['INR','AED']},
+ {key:'expected',label:'Expected (in chosen currency)',type:'number'},
+ {key:'received',label:'Received (in chosen currency)',type:'number'},
+ {key:'accountId',label:'Account received into',type:'select',options:accountOptions()},
+ {key:'aedRate',label:'AED→INR rate (frozen)',type:'number',step:'0.01'},
  {key:'status',label:'Status',type:'select',options:['expected','partial','received']}],
- records.find(x=>x.id===id)||{date:new Date().toISOString().slice(0,10),status:'expected'},
+ records.find(x=>x.id===id)||{date:new Date().toISOString().slice(0,10),status:'expected',
+   currency:'INR',aedRate:settings.aedRate,accountId:prim?prim.id:''},
  id?'Edit income':'Add income');}
 function viewExpenses(){const list=alive('transactions').filter(r=>r.type==='expense');
   const byCat={};list.forEach(r=>byCat[r.category||'Other']=(byCat[r.category||'Other']||0)+txnINR(r));
@@ -259,6 +371,423 @@ function viewExpenses(){const list=alive('transactions').filter(r=>r.type==='exp
   <button class="btn" onclick="editTxn()">＋ Add expense</button>
   <div class="card"><h2>By category</h2>${barChart(Object.entries(byCat).sort((a,b)=>b[1]-a[1]))||'<p class="note">None yet.</p>'}</div>
   <div class="card">${txnTable(list)}</div>`;}
+
+/* ---- Bank Accounts (AED + INR), transfers ---- */
+function viewAccounts(){
+  const sum=C.accountsSummary(records,settings);
+  const transfers=alive('transfers').sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  const acctRow=r=>{const a=r.account;return `<div class="row">
+    <span><strong>${esc(a.nickname||a.name||a.bankName||'Account')}</strong>
+    ${a.bankName&&a.nickname?' · '+esc(a.bankName):''}
+    <span class="tag">${esc(a.type||'savings')}</span> <span class="tag">${esc(a.currency)}</span>
+    ${a.last4?' <span class="note">••'+esc(a.last4)+'</span>':''}
+    ${a.isPrimary?' <span class="tag">★ primary</span>':''}
+    ${a.isSalaryAccount?' <span class="tag">salary</span>':''}
+    ${a.archived?' <span class="tag">archived</span>':''}
+    ${a.includeInNetWorth===false?' <span class="tag">excl. net worth</span>':''}
+    <br><span class="note">Opening ${money(a.openingBalance,a.currency)}${a.openingDate?' on '+esc(a.openingDate):''}
+    · in ${money(r.moneyIn+r.transfersIn,a.currency)} · out ${money(r.moneyOut+r.transfersOut,a.currency)}
+    ${r.fees?' · fees '+money(r.fees,a.currency):''}
+    ${a.lastReconciled?' · reconciled '+esc(a.lastReconciled):' · not reconciled yet'}
+    ${a.notes?' · '+esc(a.notes):''}</span></span>
+    <span><strong class="${r.balance<0?'neg':''}" style="font-size:18px">${money(r.balance,a.currency)}</strong>
+    ${a.currency==='AED'?`<div class="note">≈ ${inr(r.balance*settings.aedRate)}</div>`:''}
+    <button class="btn small ghost" onclick="editAccount('${a.id}')">Edit</button>
+    <button class="btn small ghost" onclick="toggleArchiveAccount('${a.id}')">${a.archived?'Unarchive':'Archive'}</button>
+    ${delBtn(a.id)}</span></div>`;};
+  return `<h1>Bank Accounts</h1>
+  <p class="sub">All your accounts in AED and INR. Balance = opening balance + linked income
+  − linked expenses ± transfers. Transfers between your own accounts (including AED→INR
+  remittances) are neither income nor expenses. Rate ₹${settings.aedRate}/AED (Settings, editable);
+  historical transactions keep their frozen rate.</p>
+  <div class="alert amber">🔒 Safety: enter only the <strong>last 4 digits</strong> of an account if you
+  want a label — <strong>never</strong> a full account number, PIN, CVV, password or OTP.</div>
+  <div class="grid">
+    ${kpi('AED total',aed(sum.totalAED),'≈ '+inr(sum.totalAED*settings.aedRate))}
+    ${kpi('INR total',inr(sum.totalINR),'≈ '+aed(settings.aedRate?sum.totalINR/settings.aedRate:0))}
+    ${kpi('Combined',inr(sum.combinedINR),'= '+aed(sum.combinedAED)+' equivalent')}
+    ${kpi('Net worth (excl. gold)',inr(C.netWorth(records,settings).netWorth),
+      'Accounts + investments/other assets − liabilities')}
+  </div>
+  <button class="btn" onclick="editAccount()">＋ Add bank account</button>
+  <button class="btn secondary" onclick="editTransfer()">⇄ Transfer / remittance</button>
+  ${sum.rows.length?`<div class="card"><h2>AED accounts</h2>${
+      sum.rows.filter(r=>r.account.currency==='AED').map(acctRow).join('')||'<p class="note">None yet — add your UAE account.</p>'}</div>
+    <div class="card"><h2>INR accounts</h2>${
+      sum.rows.filter(r=>r.account.currency==='INR').map(acctRow).join('')||'<p class="note">None yet — add your India account(s).</p>'}</div>`
+    :`<div class="card"><p class="note">No accounts yet. Add each bank account you use — UAE (AED) and
+      India (INR, including NRE/NRO) — with <strong>today's balance</strong> as the opening balance.
+      From then on, link income/expenses to accounts and record remittances as transfers.</p></div>`}
+  ${converterCard()}
+  ${suggestionsCard()}
+  <div class="card"><h2>Transfers &amp; remittances</h2>
+  ${transfers.length?transfers.map(t=>`<div class="row">
+    <span>${esc(t.date)} · ${esc(t.title||'Transfer')}<br>
+    <span class="note">${esc(accountName(t.fromAccountId))} → ${esc(accountName(t.toAccountId))}
+    ${t.notes?' · '+esc(t.notes):''}</span></span>
+    <span>${money(t.sentAmount,t.sentCurrency)} → <strong>${money(t.receivedAmount,t.receivedCurrency)}</strong>
+    <div class="note">@ ₹${t.rate}${t.feeAmount?' · fee '+money(t.feeAmount,t.feeCurrency||t.sentCurrency):''}</div>
+    <button class="btn small ghost" onclick="editTransfer('${t.id}')">Edit</button>${delBtn(t.id)}</span></div>`).join('')
+    :'<p class="note">None yet. Sending money UAE → India? Record it here as a transfer, not an expense.</p>'}</div>`;
+}
+function editAccount(id){
+  recordForm('accounts',[
+   {key:'nickname',label:'Nickname (e.g. UAE Salary, HDFC NRE, Cash)'},
+   {key:'bankName',label:'Bank name'},
+   {key:'type',label:'Type',type:'select',options:['savings','current','salary','NRE','NRO','wallet','cash']},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']},
+   {key:'openingBalance',label:'Opening balance (today\'s balance, in chosen currency)',type:'number'},
+   {key:'openingDate',label:'Opening balance date',type:'date'},
+   {key:'last4',label:'Last 4 digits ONLY (optional — never full number/PIN/CVV)'},
+   {key:'isPrimary',label:'Primary account for this currency',type:'checkbox'},
+   {key:'isSalaryAccount',label:'Salary account',type:'checkbox'},
+   {key:'includeInNetWorth',label:'Include in net worth',type:'checkbox'},
+   {key:'lastReconciled',label:'Last reconciled with bank app',type:'date'},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{currency:'AED',type:'savings',includeInNetWorth:true,
+     openingDate:new Date().toISOString().slice(0,10)},
+   id?'Edit account':'Add bank account',
+   rec=>{
+     rec.name=rec.nickname||rec.bankName||'Account';
+     rec.last4=String(rec.last4||'').replace(/\D/g,'').slice(-4);
+     if(rec.isPrimary){ // one primary per currency
+       alive('accounts').filter(a=>a.id!==rec.id&&a.currency===rec.currency&&a.isPrimary)
+         .forEach(a=>{a.isPrimary=false;upsertRecord(a);});}
+     return true;});
+}
+function toggleArchiveAccount(id){const a=records.find(x=>x.id===id);if(!a)return;
+  a.archived=!a.archived;if(a.archived)a.isPrimary=false;
+  upsertRecord(a);toast(a.archived?'Account archived (kept for history)':'Account restored');render();}
+function editTransfer(id){
+  const accts=alive('accounts').filter(a=>!a.archived);
+  if(accts.length<1){toast('Add at least one account first');editAccount();return;}
+  const opts=accts.map(a=>({value:a.id,label:accountLabel(a)}));
+  const aedAcc=C.primaryAccount(records,'AED'),inrAcc=C.primaryAccount(records,'INR');
+  recordForm('transfers',[
+   {key:'title',label:'Title (e.g. Remittance to India)'},
+   {key:'date',label:'Date',type:'date'},
+   {key:'fromAccountId',label:'From account',type:'select',options:opts},
+   {key:'toAccountId',label:'To account',type:'select',options:opts},
+   {key:'sentAmount',label:'Sent amount (from-account currency)',type:'number'},
+   {key:'rate',label:'Rate used (₹ per AED)',type:'number',step:'0.01'},
+   {key:'feeAmount',label:'Fee charged on top (sent currency, optional)',type:'number'},
+   {key:'receivedAmount',label:'Received amount — leave 0 to auto-calculate',type:'number'},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{date:new Date().toISOString().slice(0,10),
+     title:'Remittance to India',rate:settings.aedRate,feeAmount:0,receivedAmount:0,
+     fromAccountId:aedAcc?aedAcc.id:(accts[0]&&accts[0].id),
+     toAccountId:inrAcc?inrAcc.id:(accts[1]&&accts[1].id)},
+   id?'Edit transfer':'Transfer / remittance',
+   rec=>{
+     const from=records.find(x=>x.id===rec.fromAccountId);
+     const to=records.find(x=>x.id===rec.toAccountId);
+     if(!from||!to){toast('Choose both accounts');return false;}
+     if(from.id===to.id){toast('From and To must be different accounts');return false;}
+     if(!(rec.sentAmount>0)){toast('Sent amount must be greater than zero');return false;}
+     rec.sentCurrency=from.currency;rec.receivedCurrency=to.currency;
+     rec.feeCurrency=from.currency;
+     if(!rec.rate)rec.rate=settings.aedRate;
+     if(!rec.receivedAmount)
+       rec.receivedAmount=C.transferReceived(rec.sentAmount,from.currency,to.currency,rec.rate,0);
+     return true;});
+}
+/* ---- Gold holdings by source ---- */
+function viewGold(){
+  const g=C.goldSummary(records,settings);
+  const purchases=alive('goldPurchases').sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  return `<h1>Gold</h1>
+  <p class="sub">Your gold by source — O Gold app, Malabar Gold, Dia Gold (local) and marriage gold.
+  Enter grams and total paid for each, plus today's rate per gram. Marriage gold stays separate
+  from cash; investment gold counts in net worth only where you switch it on.</p>
+  <div class="grid">
+    ${kpi('Total gold',g.totalGrams+'g','Marriage '+g.marriageGrams+'g · investment '+g.investmentGrams+'g')}
+    ${kpi('Current value',inr(g.totalValueINR),'At the rates you entered per holding')}
+    ${kpi('Total invested',inr(g.totalInvestedINR))}
+    ${kpi('Gain / loss',inr(g.totalGainINR),g.totalInvestedINR?Math.round(g.totalGainINR/g.totalInvestedINR*1000)/10+'% on invested':'Enter invested amounts to see gain')}
+  </div>
+  <button class="btn" onclick="editGoldPurchase()">＋ Gold purchase</button>
+  <button class="btn secondary" onclick="editGoldHolding()">＋ Add gold source</button>
+  ${g.rows.map(r=>{const h=r.holding;return `<div class="card">
+    <div class="row"><h2>${esc(h.source)} <span class="tag">${esc(h.purity||'22K')}</span>
+    <span class="tag">${esc(h.goalTag||'investment')}</span>
+    ${h.includeInNetWorth?'<span class="tag">in net worth</span>':'<span class="tag">separate</span>'}</h2>
+    <span><button class="btn small ghost" onclick="editGoldHolding('${h.id}')">Edit</button>
+    <button class="btn small ghost" onclick="editGoldPurchase(null,'${h.id}')">＋ Buy</button>${delBtn(h.id)}</span></div>
+    <div class="grid">
+      ${kpi('Grams',r.grams+'g')}
+      ${kpi('Invested',money(r.invested,r.currency),'Avg '+money(r.avgCostPerGram,r.currency)+'/g')}
+      ${kpi('Rate / gram',r.ratePerGram?money(r.ratePerGram,r.currency):'— set rate','Edit holding to update today\'s rate')}
+      ${kpi('Value now',money(r.value,r.currency),'≈ '+inr(r.valueINR))}
+      ${kpi('Gain / loss',money(r.gain,r.currency),r.gainPct+'%')}
+    </div>
+    ${!r.grams?'<p class="note">👉 Enter what you hold: tap Edit and fill opening grams + total paid, or add each purchase with ＋ Buy. Nothing is guessed for you.</p>':''}
+    ${h.notes?`<p class="note">${esc(h.notes)}</p>`:''}
+  </div>`;}).join('')}
+  <div class="card"><h2>Gold purchases</h2>
+  ${purchases.length?purchases.map(x=>{const h=records.find(r=>r.id===x.holdingId);
+    return `<div class="row"><span>${esc(x.date)} · ${esc(h?h.source:'Gold')} ${x.demo?'<span class="tag">demo</span>':''}
+    ${x.notes?'<br><span class="note">'+esc(x.notes)+'</span>':''}</span>
+    <span>${x.grams}g · ${money(x.amount,x.currency||'INR')}
+    <button class="btn small ghost" onclick="editGoldPurchase('${x.id}')">Edit</button>${delBtn(x.id)}</span></div>`;}).join('')
+    :'<p class="note">No purchases recorded yet. Monthly programme payments (e.g. Malabar) can each be one purchase entry with grams received.</p>'}</div>`;
+}
+function editGoldHolding(id){
+  recordForm('goldHoldings',[
+   {key:'source',label:'Source (e.g. O Gold (app), Malabar Gold, Dia Gold)'},
+   {key:'purity',label:'Purity',type:'select',options:['22K','24K','18K']},
+   {key:'currency',label:'Currency for amounts/rate',type:'select',options:['AED','INR']},
+   {key:'openingGrams',label:'Opening grams (already held before purchase entries)',type:'number',step:'0.001'},
+   {key:'openingInvested',label:'Opening total invested (in chosen currency)',type:'number'},
+   {key:'ratePerGram',label:'Current rate per gram (in chosen currency)',type:'number',step:'0.01'},
+   {key:'goalTag',label:'Purpose',type:'select',options:['investment','marriage']},
+   {key:'includeInNetWorth',label:'Count value in net worth',type:'checkbox'},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{currency:'AED',purity:'22K',goalTag:'investment',includeInNetWorth:true},
+   id?'Edit gold holding':'Add gold source');}
+function editGoldPurchase(id,holdingId){
+  const holdings=alive('goldHoldings');
+  if(!holdings.length){toast('Add a gold source first');editGoldHolding();return;}
+  recordForm('goldPurchases',[
+   {key:'holdingId',label:'Gold source',type:'select',
+     options:holdings.map(h=>({value:h.id,label:h.source}))},
+   {key:'date',label:'Date',type:'date'},
+   {key:'grams',label:'Grams bought',type:'number',step:'0.001'},
+   {key:'amount',label:'Amount paid',type:'number'},
+   {key:'currency',label:'Currency paid in',type:'select',options:['AED','INR']},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{date:new Date().toISOString().slice(0,10),
+     holdingId:holdingId||holdings[0].id,currency:holdings[0].currency||'AED'},
+   id?'Edit gold purchase':'Gold purchase',
+   rec=>{if(!(rec.grams>0)){toast('Enter grams bought');return false;}return true;});}
+/* ---- Credit cards + Tabby ---- */
+function viewCards(){
+  const cs=C.cardsSummary(records,settings);
+  const txns=alive('cardTransactions').sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  return `<h1>Cards &amp; Tabby</h1>
+  <p class="sub">Card purchase = expense now, bank unchanged, amount owed goes up.
+  Repayment from a bank account = owed goes down, bank goes down — <strong>never a second expense</strong>.
+  Tabby instalments work the same way. Outstanding is subtracted in net worth.</p>
+  <div class="alert amber">🔒 Last 4 digits only — never a full card number, PIN or CVV.</div>
+  <div class="grid">
+    ${kpi('Total owed (cards + Tabby)',inr(cs.outstandingINR))}
+    ${kpi('Next due',cs.dues.length?cs.dues[0].date:'—',
+      cs.dues.length?esc(cs.dues[0].title)+' · '+money(cs.dues[0].amount,cs.dues[0].currency):'Nothing due')}
+  </div>
+  ${cs.dues.filter(d=>d.daysToDue<=5).map(d=>`<div class="alert amber">⏰ ${esc(d.title)} —
+    ${money(d.amount,d.currency)} due ${esc(d.date)} (${d.daysToDue} day(s))${d.minDue?' · minimum '+money(d.minDue,d.currency):''}</div>`).join('')}
+  <button class="btn" onclick="editCard()">＋ Add card / Tabby</button>
+  <button class="btn secondary" onclick="editCardPurchase()">＋ Card purchase</button>
+  <button class="btn secondary" onclick="editCardPayment()">💳 Repayment / instalment</button>
+  <button class="btn ghost" onclick="editTabbyPlan()">＋ Tabby plan</button>
+  ${cs.rows.length?cs.rows.map(r=>{const c=r.card;return `<div class="card">
+    <div class="row"><h2>${esc(c.nickname||c.issuer||'Card')} ${c.issuer&&c.nickname?'· '+esc(c.issuer):''}
+    <span class="tag">${c.kind==='tabby'?'Tabby':'Credit card'}</span> <span class="tag">${esc(r.currency)}</span>
+    ${c.last4?' <span class="note">••'+esc(c.last4)+'</span>':''}${c.archived?' <span class="tag">archived</span>':''}</h2>
+    <span><button class="btn small ghost" onclick="editCard('${c.id}')">Edit</button>
+    <button class="btn small ghost" onclick="editCardPayment(null,'${c.id}')">Pay</button>${delBtn(c.id)}</span></div>
+    <div class="grid">
+      ${kpi('Outstanding',money(r.outstanding,r.currency),'≈ '+inr(r.outstandingINR))}
+      ${kpi('Limit / available',r.limit?money(r.limit,r.currency):'—',r.limit?'Available '+money(r.availableCredit,r.currency):'Set a limit to see utilisation')}
+      ${kpi('Utilisation',r.limit?r.utilisationPct+'%':'—',r.highUtilisation?'⚠ High — over 70% of limit':'')}
+      ${kpi('Due date',r.dueDate||'—',r.outstanding>0?'Minimum due '+money(r.minDue,r.currency)+' · statement day '+(c.statementDay||'—'):'Nothing owed')}
+    </div>${r.limit?bar(r.utilisationPct,r.highUtilisation?'red':r.utilisationPct>40?'amber':''):''}
+    ${r.plans.length?`<h3>Tabby plans on this account</h3>${r.plans.map(planRow).join('')}`:''}
+  </div>`;}).join('')
+  :'<div class="card"><p class="note">No cards yet. Add each credit card and your Tabby account with limit, statement day and due day — dues then appear here, on the dashboard and in Calendar automatically.</p></div>'}
+  ${cs.orphanPlans.length?`<div class="card"><h2>Tabby plans</h2>${cs.orphanPlans.map(planRow).join('')}</div>`:''}
+  <div class="card"><h2>Card activity</h2>
+  ${txns.length?txns.slice(0,40).map(x=>{const c=records.find(r=>r.id===x.cardId);
+    return `<div class="row"><span>${esc(x.date)} · <span class="tag">${esc(x.kind)}</span>
+    ${esc(x.merchant||x.title||'')} <span class="note">${esc(c?cardLabel(c):'')}</span>
+    ${x.demo?'<span class="tag">demo</span>':''}</span>
+    <span class="${x.kind==='payment'?'pos':'neg'}">${x.kind==='payment'?'−':'+'}${money(x.amount,x.currency||'AED')}
+    ${delBtn(x.id)}</span></div>`;}).join('')
+    :'<p class="note">No card purchases or repayments yet.</p>'}</div>`;
+}
+function planRow(p){const pl=p.plan;return `<div class="row">
+  <span><strong>${esc(pl.merchant||'Tabby plan')}</strong>
+  <br><span class="note">Total ${money(p.total,p.currency)} · paid ${money(p.paid,p.currency)}
+  · ${p.instalmentsPaid}/${p.instalmentsTotal||'?'} instalments
+  ${p.nextDue?' · next due '+esc(p.nextDue):' · complete ✅'}</span></span>
+  <span><strong>${money(p.outstanding,p.currency)}</strong> left
+  <button class="btn small ghost" onclick="editCardPayment(null,'${pl.cardId||''}','${pl.id}')">Pay instalment</button>
+  <button class="btn small ghost" onclick="editTabbyPlan('${pl.id}')">Edit</button>${delBtn(pl.id)}</span></div>`;}
+function editCard(id){
+  recordForm('cards',[
+   {key:'kind',label:'Type',type:'select',options:[{value:'credit',label:'Credit card'},{value:'tabby',label:'Tabby (BNPL)'}]},
+   {key:'issuer',label:'Bank / issuer (e.g. FAB, HDFC, Tabby)'},
+   {key:'nickname',label:'Nickname'},
+   {key:'last4',label:'Last 4 digits ONLY (optional)'},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']},
+   {key:'limit',label:'Credit limit (in chosen currency)',type:'number'},
+   {key:'openingOutstanding',label:'Outstanding right now (opening)',type:'number'},
+   {key:'statementDay',label:'Statement day of month (1–28)',type:'number'},
+   {key:'dueDay',label:'Payment due day of month (1–28)',type:'number'},
+   {key:'minDuePct',label:'Minimum due % of outstanding',type:'number',step:'0.5'},
+   {key:'archived',label:'Archived / closed',type:'checkbox'},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{kind:'credit',currency:'AED',minDuePct:5,statementDay:1,dueDay:21},
+   id?'Edit card':'Add card / Tabby',
+   rec=>{rec.last4=String(rec.last4||'').replace(/\D/g,'').slice(-4);
+     rec.name=rec.nickname||rec.issuer;return true;});}
+function editCardPurchase(){
+  const cards=alive('cards').filter(c=>!c.archived);
+  if(!cards.length){toast('Add a card first');editCard();return;}
+  recordForm('cardTransactions',[
+   {key:'cardId',label:'Card',type:'select',options:cards.map(c=>({value:c.id,label:cardLabel(c)}))},
+   {key:'merchant',label:'Merchant / what for'},
+   {key:'category',label:'Category'},
+   {key:'date',label:'Date',type:'date'},
+   {key:'amount',label:'Amount',type:'number'},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']}],
+   {date:new Date().toISOString().slice(0,10),currency:cards[0].currency||'AED',cardId:cards[0].id},
+   'Card purchase (expense + owed up, bank unchanged)',
+   rec=>{if(!(rec.amount>0)){toast('Enter amount');return false;}
+     rec.kind='purchase';rec.aedRate=settings.aedRate;
+     const amtINR=C.amountInCurrency(rec.amount,rec.currency,'INR',settings.aedRate);
+     upsertRecord({collection:'transactions',type:'expense',title:rec.merchant||'Card purchase',
+       category:rec.category||'Card',date:rec.date,currency:rec.currency,
+       amountOriginal:rec.amount,amountINR:amtINR,amount:amtINR,aedRate:settings.aedRate,
+       cardId:rec.cardId,notes:'Paid by card — repayment is not a second expense'});
+     return true;});}
+function editCardPayment(id,cardId,tabbyPlanId){
+  const cards=alive('cards').filter(c=>!c.archived);
+  const plans=alive('tabbyPlans');
+  if(!cards.length&&!plans.length){toast('Add a card or Tabby plan first');editCard();return;}
+  const plan=plans.find(p=>p.id===tabbyPlanId);
+  recordForm('cardTransactions',[
+   {key:'cardId',label:'Card / Tabby account',type:'select',
+     options:cards.map(c=>({value:c.id,label:cardLabel(c)}))},
+   {key:'tabbyPlanId',label:'Tabby plan (if instalment)',type:'select',
+     options:[{value:'',label:'Not a Tabby instalment'}].concat(
+       plans.map(p=>({value:p.id,label:(p.merchant||'Tabby plan')+' · '+money(p.total,p.currency||'AED')})))},
+   {key:'accountId',label:'Paid from bank account',type:'select',options:accountOptions()},
+   {key:'date',label:'Date',type:'date'},
+   {key:'amount',label:'Amount paid',type:'number'},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{date:new Date().toISOString().slice(0,10),
+     cardId:cardId||(plan?plan.cardId:'')||(cards[0]&&cards[0].id),
+     tabbyPlanId:tabbyPlanId||'',
+     amount:plan?plan.instalmentAmount:'',
+     currency:plan?(plan.currency||'AED'):(cards[0]?cards[0].currency:'AED')},
+   'Repayment / Tabby instalment (not an expense)',
+   rec=>{if(!(rec.amount>0)){toast('Enter amount paid');return false;}
+     rec.kind='payment';rec.aedRate=settings.aedRate;
+     rec.merchant=rec.tabbyPlanId?'Tabby instalment':'Card repayment';
+     if(!rec.tabbyPlanId)delete rec.tabbyPlanId;
+     return true;});}
+function editTabbyPlan(id){
+  const cards=alive('cards').filter(c=>!c.archived);
+  recordForm('tabbyPlans',[
+   {key:'merchant',label:'Merchant / what you bought'},
+   {key:'cardId',label:'Tabby account',type:'select',
+     options:[{value:'',label:'No card record (plan only)'}].concat(
+       cards.map(c=>({value:c.id,label:cardLabel(c)})))},
+   {key:'total',label:'Total amount',type:'number'},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']},
+   {key:'instalmentAmount',label:'Instalment amount',type:'number'},
+   {key:'instalmentsTotal',label:'Number of instalments',type:'number'},
+   {key:'nextDueDate',label:'Next instalment due date',type:'date'},
+   {key:'notes',label:'Notes'}],
+   records.find(x=>x.id===id)||{currency:'AED',instalmentsTotal:4,
+     cardId:(cards.find(c=>c.kind==='tabby')||{}).id||''},
+   id?'Edit Tabby plan':'Add Tabby plan',
+   rec=>{if(!(rec.total>0)){toast('Enter total amount');return false;}
+     if(!rec.instalmentAmount&&rec.instalmentsTotal)
+       rec.instalmentAmount=C.round2(rec.total/rec.instalmentsTotal);
+     // Buying on Tabby is an expense once, at purchase time.
+     if(!id&&!rec.expenseRecorded){
+       const amtINR=C.amountInCurrency(rec.total,rec.currency,'INR',settings.aedRate);
+       upsertRecord({collection:'transactions',type:'expense',
+         title:'Tabby: '+(rec.merchant||'purchase'),category:'Tabby',
+         date:new Date().toISOString().slice(0,10),currency:rec.currency,
+         amountOriginal:rec.total,amountINR:amtINR,amount:amtINR,
+         aedRate:settings.aedRate,notes:'Tabby purchase — instalments are repayments, not new expenses'});
+       rec.expenseRecorded=true;}
+     return true;});}
+/* ---- Import / Review Inbox (email alerts + CSV) ---- */
+function viewInbox(){
+  const items=alive('importInbox').sort((a,b)=>String(b.created_at||b.date).localeCompare(String(a.created_at||a.date)));
+  const pending=items.filter(r=>r.status==='pending');
+  const done=items.filter(r=>r.status!=='pending');
+  return `<h1>Import Inbox</h1>
+  <p class="sub">Paste bank / card / Tabby alert emails (or upload a CSV statement) and LifeTrack
+  extracts date, amount, currency and merchant for your review. <strong>Nothing is posted
+  automatically</strong> unless you switch on auto-approve in Settings — you approve, edit or
+  reject each item. Duplicates are flagged.</p>
+  <div class="card"><h2>Paste alert email text</h2>
+  <textarea id="importText" rows="6" placeholder="e.g. (sample) AED 250.00 debited from your card ending 1234 at CARREFOUR on 26/12/2026. Avl bal AED 3,200"></textarea>
+  <button class="btn" onclick="runImportText()">Extract &amp; add to review</button>
+  <label>…or upload CSV statement (date, description, amount columns)</label>
+  <input type="file" accept=".csv,text/csv" onchange="runImportCSV(this)">
+  <p class="note">💡 Muse can also scan your connected Gmail on a schedule for bank/card/Tabby
+  alerts and feed them here for review — ask Muse in chat to set that up. This app itself
+  never reads your email.</p></div>
+  <div class="card"><h2>To review (${pending.length})</h2>
+  ${pending.length?pending.map(r=>`<div class="row"><span>
+    <strong>${r.type==='income'?'+':'−'}${money(r.amount,r.currency)}</strong> · ${esc(r.merchant)}
+    <br><span class="note">${esc(r.date)} · ${esc(r.source||'alert')}${r.last4?' · ••'+esc(r.last4):''}
+    ${r.duplicate?' · ⚠ possible duplicate':''}
+    ${r.accountId?' · matched account':''}${r.cardId?' · matched card':''}</span></span>
+    <span><button class="btn small" onclick="approveImport('${r.id}')">✓ Approve</button>
+    <button class="btn small ghost" onclick="editImport('${r.id}')">Edit</button>
+    <button class="btn small danger" onclick="rejectImport('${r.id}')">Reject</button></span></div>`).join('')
+    :'<p class="note">Nothing waiting. Paste an alert above to try it.</p>'}</div>
+  ${done.length?`<div class="card"><h2>Processed</h2>${done.slice(0,20).map(r=>
+    `<div class="row"><span>${esc(r.date)} · ${esc(r.merchant)} <span class="tag">${esc(r.status)}</span></span>
+    <span>${money(r.amount,r.currency)}</span></div>`).join('')}</div>`:''}`;
+}
+function addImportItems(parsed){
+  if(!parsed.length){toast('No amounts found — check the pasted text');return;}
+  let added=0,dupes=0,auto=0;
+  const inbox=alive('importInbox');
+  parsed.forEach(item=>{
+    const duplicate=C.isDuplicateImport(item,records,inbox);
+    const match=C.matchImportTarget(item,records);
+    const rec=upsertRecord(Object.assign({collection:'importInbox',status:'pending',
+      duplicate,created_at:nowISO()},item,match));
+    inbox.push(rec);added++;if(duplicate)dupes++;
+    if(settings.importAutoApprove&&!duplicate&&(match.accountId||match.cardId)){
+      approveImport(rec.id,true);auto++;}
+  });
+  toast(added+' item(s) extracted'+(dupes?' · '+dupes+' possible duplicate(s)':'')+
+    (auto?' · '+auto+' auto-approved':' — review to approve'));
+  go('inbox');
+}
+function runImportText(){addImportItems(C.parseAlertText(document.getElementById('importText').value));}
+function runImportCSV(input){const f=input.files[0];if(!f)return;
+  f.text().then(t=>addImportItems(C.parseCSVTransactions(t)));}
+function approveImport(id,silent){
+  const r=records.find(x=>x.id===id);if(!r||r.status!=='pending')return;
+  const amtINR=C.amountInCurrency(r.amount,r.currency,'INR',settings.aedRate);
+  const txn=upsertRecord({collection:'transactions',type:r.type,title:r.merchant,
+    category:r.source==='tabby'?'Tabby':(r.type==='income'?'Income':'Imported'),
+    date:r.date,currency:r.currency,amountOriginal:r.amount,amountINR:amtINR,amount:amtINR,
+    aedRate:settings.aedRate,accountId:r.cardId?'':(r.accountId||''),
+    cardId:r.cardId||'',notes:'Imported from alert inbox'});
+  if(r.cardId&&r.type==='expense'){
+    const ct=upsertRecord({collection:'cardTransactions',kind:'purchase',cardId:r.cardId,
+      date:r.date,amount:r.amount,currency:r.currency,aedRate:settings.aedRate,
+      merchant:r.merchant,notes:'Imported from alert inbox'});
+    txn.cardTxnId=ct.id;upsertRecord(txn);}
+  r.status='approved';r.linkedTxnId=txn.id;upsertRecord(r);
+  if(!silent){toast('Approved — transaction added');render();}
+}
+function rejectImport(id){const r=records.find(x=>x.id===id);if(!r)return;
+  r.status='rejected';upsertRecord(r);toast('Rejected');render();}
+function editImport(id){
+  recordForm('importInbox',[
+   {key:'merchant',label:'Merchant / title'},
+   {key:'date',label:'Date',type:'date'},
+   {key:'type',label:'Type',type:'select',options:['expense','income']},
+   {key:'amount',label:'Amount',type:'number'},
+   {key:'currency',label:'Currency',type:'select',options:['AED','INR']},
+   {key:'accountId',label:'Bank account',type:'select',options:accountOptions()},
+   {key:'cardId',label:'OR card / Tabby',type:'select',options:cardOptions()}],
+   records.find(x=>x.id===id)||{},'Edit imported item before approving',
+   rec=>{rec.hash=C.alertHash(rec);rec.duplicate=false;return true;});}
+
 /* ---- Budget / Calendar / Goals ---- */
 function viewBudget(){
   const pay=C.emi(settings.loanAmount,settings.loanRatePct,settings.loanYears);
@@ -266,7 +795,7 @@ function viewBudget(){
   const scenarios=[['A — Confirmed base',settings.skyDaysConfirmed,settings.waypointTarget],
     ['B — Negotiation target (not confirmed)',settings.skyDaysNegotiation,settings.waypointTarget],
     ['C — Stretch target (not confirmed)',settings.skyDaysStretch,15000]];
-  const alloc=C.allocationCheck(settings.currentSavings,alive('allocations'));
+  const alloc=C.allocationCheck(availableCashINR(),alive('allocations'));
   return `<h1>Monthly Budget</h1><p class="sub">A: 50k+10k=60k · B: 60k+10k=70k · C: 65k+15k=80k. Waypoint figure is net profit, not revenue.</p>
   ${alloc.overAllocated?`<div class="alert red">⚠ Over-allocated: goal allocations ${inr(alloc.totalAllocated)} exceed available cash ${inr(alloc.availableCash)}. The same rupee cannot fund two goals.</div>`:''}
   ${scenarios.map(([label,sal,wp])=>{const b=C.budgetScenario(sal,wp,pay,exp);
@@ -290,6 +819,11 @@ function viewCalendar(){
     :'<p class="note">Nothing in this window.</p>';
   return `<h1>Calendar</h1><p class="sub">Planned ≠ actual. Calendar items never count as expenses until you record a real transaction. Today: ${today}</p>
   <button class="btn" onclick="editCal()">＋ Add planned item</button>
+  ${(()=>{const dues=C.cardsSummary(records,settings).dues;
+    return dues.length?`<div class="card"><h2>💳 Card / Tabby dues (automatic)</h2>${
+      dues.map(d=>`<div class="row"><span>${esc(d.date)} · ${esc(d.title)}
+      ${d.daysToDue<=5?' <span class="tag">due soon</span>':''}</span>
+      <strong>${money(d.amount,d.currency)}</strong></div>`).join('')}</div>`:'';})()}
   <div class="card"><h2>Next 7 days</h2>${list(win(7))}</div>
   <div class="card"><h2>Next 15 days</h2>${list(win(15))}</div>
   <div class="card"><h2>Next 30 days</h2>${list(win(30))}</div>
@@ -301,7 +835,7 @@ function editCal(id){recordForm('calendar',[{key:'title',label:'Title'},
  id?'Edit planned item':'Add planned item');}
 function viewGoals(){
   const goals=alive('goals'),allocs=alive('allocations');
-  const check=C.allocationCheck(settings.currentSavings,allocs);
+  const check=C.allocationCheck(availableCashINR(),allocs);
   return `<h1>Savings Goals</h1><p class="sub">Allocations are exclusive — each rupee funds exactly one goal. Available cash ${inr(check.availableCash)} · allocated ${inr(check.totalAllocated)} · unallocated ${inr(check.unallocated)}.</p>
   ${check.overAllocated?'<div class="alert red">⚠ Over-allocated beyond available cash.</div>':''}
   <button class="btn" onclick="editGoal()">＋ Add goal</button>
@@ -337,10 +871,41 @@ function submitAlloc(){upsertRecord({collection:'allocations',
 /* ---- Net Worth ---- */
 function viewNetWorth(){const nw=C.netWorth(records,settings);
   const assets=alive('assets'),liabs=alive('liabilities');
-  return `<h1>Net Worth</h1><p class="sub">Assets − liabilities. Gold (${settings.goldGrams}g) is shown separately and never counted as cash. A planned property is not counted as an asset (no double-counting with its loan).</p>
-  <div class="grid">${kpi('Assets (excl. gold/property)',inr(nw.assets))}
-  ${kpi('Liabilities',inr(nw.liabilities))}${kpi('Net worth',inr(nw.netWorth))}
-  ${kpi('Gold (separate)',nw.goldGrams+'g','Recorded value '+inr(nw.goldValueSeparate)+' — not in net worth above')}</div>
+  const acct=nw.accounts;
+  return `<h1>Net Worth</h1><p class="sub">Assets − liabilities, in INR and AED equivalent.
+  Marriage gold is separate and never cash; investment gold counts only if you toggle it on per holding.
+  A planned property is not counted as an asset (no double-counting with its loan).</p>
+  ${nw.usingAccounts?`<div class="alert green">Bank accounts are the source of truth:
+    the Settings “current savings” figure${nw.excludedBankCashAssets?' and bank/cash asset records ('+inr(nw.excludedBankCashAssets)+') are': ' is'}
+    <strong>not</strong> added again — no double-counting.</div>`
+    :`<div class="alert amber">No bank accounts yet — net worth uses asset records / the Settings
+    savings figure. Add your AED + INR accounts for live balances.</div>`}
+  <div class="grid">${kpi('Net worth',inr(nw.netWorth),'≈ '+aed(nw.netWorthAED)+' @ ₹'+settings.aedRate)}
+  ${kpi('AED accounts',aed(acct.totalAED),'≈ '+inr(acct.totalAED*settings.aedRate))}
+  ${kpi('INR accounts',inr(acct.totalINR),'≈ '+aed(settings.aedRate?acct.totalINR/settings.aedRate:0))}
+  ${kpi('Accounts combined',inr(acct.combinedINR),'= '+aed(acct.combinedAED))}
+  ${kpi('Investments',inr(nw.investments))}${kpi('Other assets',inr(nw.otherAssets))}
+  ${kpi('Total assets (excl. gold/property)',inr(nw.assets))}
+  ${kpi('Liabilities',inr(nw.liabilities))}
+  ${kpi('Gold — all sources',nw.goldGrams+'g','Value '+inr(nw.gold.totalValueINR)+' · in net worth '+inr(nw.goldInNetWorth)+' · separate '+inr(nw.goldSeparateValueINR))}
+  ${kpi('Cards + Tabby owed',inr(nw.cardOutstandingINR),'Subtracted from net worth')}</div>
+  <div class="card"><h2>Breakdown</h2><table>
+  <tr><td>INR accounts (in net worth)</td><td>${inr(acct.netWorthINR)}</td></tr>
+  <tr><td>AED accounts (in net worth)</td><td>${aed(acct.netWorthAED)} ≈ ${inr(acct.netWorthAED*settings.aedRate)}</td></tr>
+  <tr><td>Investments</td><td>${inr(nw.investments)}</td></tr>
+  <tr><td>Other assets</td><td>${inr(nw.otherAssets)}</td></tr>
+  ${nw.startingSavingsCounted?`<tr><td>Starting savings (Settings, until accounts/assets exist)</td><td>${inr(nw.startingSavingsCounted)}</td></tr>`:''}
+  <tr><td>Gold counted in net worth (investment, toggled on)</td><td>${inr(nw.goldInNetWorth)}</td></tr>
+  <tr><td>Gold kept separate (marriage / toggled off)</td><td>${inr(nw.goldSeparateValueINR)} — not counted</td></tr>
+  <tr><td>Liabilities (incl. cards/Tabby ${inr(nw.cardOutstandingINR)})</td><td>−${inr(nw.liabilities)}</td></tr>
+  <tr><td><strong>Net worth</strong></td><td><strong>${inr(nw.netWorth)} (≈ ${aed(nw.netWorthAED)})</strong></td></tr>
+  </table>
+  ${acct.rows.length?acct.rows.filter(r=>!r.account.archived).map(r=>`<div class="row">
+    <span>${esc(accountLabel(r.account))}${r.account.includeInNetWorth===false?' <span class="tag">excluded</span>':''}</span>
+    <strong>${money(r.balance,r.account.currency)}</strong></div>`).join('')
+    :'<p class="note">No accounts yet.</p>'}
+  <button class="btn small secondary" onclick="go('accounts')">Manage accounts</button></div>
+  ${suggestionsCard(3)}
   <button class="btn" onclick="editAsset()">＋ Add asset</button>
   <button class="btn secondary" onclick="editLiab()">＋ Add liability</button>
   <div class="card"><h2>Assets</h2>${assets.length?assets.map(r=>`<div class="row">
@@ -398,7 +963,7 @@ function submitTransfer(){const amt=C.num(document.getElementById('tpAmt').value
 function viewProperty(){
   const pay=C.emi(settings.loanAmount,settings.loanRatePct,settings.loanYears);
   const cash=C.cashRequiredForProperty(settings);
-  const gap=C.fundingGap(cash.totalCash,settings.currentSavings,settings.familyGiftReceived);
+  const gap=C.fundingGap(cash.totalCash,availableCashINR(),settings.familyGiftReceived);
   const stress=C.stressTests(settings);
   const amort=C.amortisation(settings.loanAmount,settings.loanRatePct,settings.loanYears);
   const yearly=amort.filter(r=>r.month%12===0);
@@ -411,7 +976,7 @@ function viewProperty(){
   <div class="grid">${kpi('EMI',inr(pay)+'/mo','Preferred '+inr(settings.emiPreferredLow)+'–'+inr(settings.emiPreferredHigh)+' · max '+inr(settings.emiMax))}
   ${kpi('LTV',C.ltv(settings.loanAmount,settings.propertyPrice)+'%')}
   ${kpi('Total cash required',inr(cash.totalCash),'Down '+inr(cash.downPayment)+' + stamp '+inr(cash.stampDuty)+' + registration '+inr(cash.registration)+' + other '+inr(cash.otherCharges))}
-  ${kpi('Funding gap',inr(gap),'After current savings '+inr(settings.currentSavings)+' and received gift only')}</div>
+  ${kpi('Funding gap',inr(gap),'After available cash '+inr(availableCashINR())+' (accounts if added) and received gift only')}</div>
   ${pay>settings.skyDaysConfirmed*0.4?`<div class="alert amber">⚠ EMI ${inr(pay)} is over 40% of confirmed salary ${inr(settings.skyDaysConfirmed)}. Consider a larger down payment, longer tenure, or waiting until income rises.</div>`:''}
   <div class="card"><h2>Stress tests</h2><table><tr><th>Scenario</th><th>Income</th><th>EMI</th><th>Expenses</th><th>Surplus</th><th>EMI %</th></tr>
   ${stress.map(s=>`<tr><td>${esc(s.label)}</td><td>${inr(s.income)}</td><td>${inr(s.emi)}</td>
@@ -449,7 +1014,7 @@ function viewMarriage(){
   const projected=saved+req*months;
   return `<h1>Marriage — Dec 2028</h1>
   <p class="sub">Budget ${inr(settings.marriageBudget)} (range ${inr(settings.marriageBudgetLow)}–${inr(settings.marriageBudgetHigh)}).
-  Gold ${settings.goldGrams}g is held separately and never counted toward this cash budget.
+  Gold ${C.goldSummary(records,settings).marriageGrams||settings.goldGrams}g is held separately and never counted toward this cash budget.
   Plan from savings and income — no personal loans suggested.</p>
   <div class="grid">${kpi('Saved (allocated)',inr(saved))}${kpi('Days left',C.daysUntil(settings.marriageDate))}
   ${kpi('Required / month',inr(req),'Over ~'+months.toFixed(0)+' months')}
@@ -460,7 +1025,7 @@ function viewMarriage(){
   ${cats.length?cats.map(r=>`<div class="row"><span>${esc(r.title)}</span>
     <span>${inr(r.amount)} <button class="btn small ghost" onclick="editMarriageCat('${r.id}')">Edit</button>${delBtn(r.id)}</span></div>`).join('')
   :'<p class="note">e.g. Venue, catering, photography, clothing, jewellery (excl. existing gold), gifts, misc.</p>'}</div>
-  <div class="card"><h2>Gold (separate)</h2><p>${settings.goldGrams}g held separately from cash savings. Not part of the ${inr(settings.marriageBudget)} cash target.</p></div>`;}
+  <div class="card"><h2>Gold (separate)</h2><p>${C.goldSummary(records,settings).marriageGrams||settings.goldGrams}g held separately from cash savings. Manage sources in the Gold tab. Not part of the ${inr(settings.marriageBudget)} cash target.</p></div>`;}
 function editMarriageCat(id){recordForm('marriageCats',[{key:'title',label:'Category'},
  {key:'amount',label:'Planned ₹',type:'number'}],records.find(x=>x.id===id)||{},
  id?'Edit category':'Add category');}
@@ -506,7 +1071,7 @@ function viewForecast(){
 function computeInsights(){
   const out=[];const pay=C.emi(settings.loanAmount,settings.loanRatePct,settings.loanYears);
   const em=C.emergencyStatus(allocFor('emergency'),settings.emergencyTarget,settings.monthlyEssentials);
-  const alloc=C.allocationCheck(settings.currentSavings,alive('allocations'));
+  const alloc=C.allocationCheck(availableCashINR(),alive('allocations'));
   const wp=C.waypointSummary(records);
   const months=Math.max(0,C.monthsBetween(new Date(),settings.marriageDate));
   const req=C.requiredMonthly(settings.marriageBudget,allocFor('marriage'),months);
@@ -540,7 +1105,8 @@ function computeInsights(){
 function viewInsights(){
   const dismissed=new Set(alive('insights').filter(r=>r.status!=='open').map(r=>r.insightId));
   const items=computeInsights().filter(i=>!dismissed.has(i.id));
-  return `<h1>Insights</h1><p class="sub">Rule-based checks on your own numbers.</p>
+  return `<h1>Insights</h1><p class="sub">Rule-based checks on your own numbers, plus what to enter next.</p>
+  ${suggestionsCard()}
   ${items.length?items.map(i=>`<div class="card"><h2>${esc(i.title)}</h2>
     <p><strong>Detected:</strong> ${esc(i.detected)}<br><strong>Calculation:</strong> ${esc(i.calc)}<br>
     <strong>Why it matters:</strong> ${esc(i.why)}<br><strong>Action:</strong> ${esc(i.action)}</p>
@@ -551,9 +1117,9 @@ function markInsight(id,status){upsertRecord({collection:'insights',insightId:id
   date:new Date().toISOString().slice(0,10)});render();}
 /* ---- Reports ---- */
 function viewReports(){
-  const m=thisMonth();const txns=alive('transactions').filter(r=>monthKey(r.date)===m);
-  const inc=txns.filter(r=>r.type==='income').reduce((s,r)=>s+txnINR(r),0);
-  const exp=txns.filter(r=>r.type==='expense').reduce((s,r)=>s+txnINR(r),0);
+  const m=thisMonth();const cf=C.monthlyCashflow(records,m);
+  const inc=cf.income,exp=cf.expenses;
+  const acct=C.accountsSummary(records,settings);
   const wp=C.waypointSummary(records);
   return `<h1>Reports</h1><p class="sub">Monthly summary for ${m}. Use Print → Save as PDF for a PDF copy.</p>
   <div class="card"><h2>Monthly summary</h2><table>
@@ -561,8 +1127,12 @@ function viewReports(){
   <tr><td>Expenses recorded</td><td>${inr(exp)}</td></tr>
   <tr><td>Net</td><td>${inr(inc-exp)}</td></tr>
   <tr><td>Waypoint net profit (all time)</td><td>${inr(wp.netProfit)}</td></tr>
-  <tr><td>Net worth excl. gold</td><td>${inr(C.netWorth(records,settings).netWorth)}</td></tr>
-  <tr><td>Savings (settings)</td><td>${inr(settings.currentSavings)}</td></tr></table></div>
+  <tr><td>Savings rate</td><td>${cf.savingsRate}% (transfers excluded)</td></tr>
+  <tr><td>AED accounts</td><td>${aed(acct.totalAED)}</td></tr>
+  <tr><td>INR accounts</td><td>${inr(acct.totalINR)}</td></tr>
+  <tr><td>Accounts combined</td><td>${inr(acct.combinedINR)} (= ${aed(acct.combinedAED)})</td></tr>
+  <tr><td>Net worth excl. gold</td><td>${inr(C.netWorth(records,settings).netWorth)}</td></tr></table>
+  <p class="note">Transfers/remittances between your own accounts are not income or expenses and never affect savings rate.</p></div>
   <button class="btn" onclick="exportCSV()">Export transactions CSV</button>
   <button class="btn secondary" onclick="window.print()">Print / Save PDF</button>
   <button class="btn ghost" onclick="exportBackup()">Export backup JSON</button>`;}
@@ -608,6 +1178,8 @@ function viewSettings(){
     ['salary','waypointProfit','monthlyExpenses'].map(f=>
     `<div><label>${sc} ${f}</label><input id="fc_${sc}_${f}" type="number"
      value="${settings.forecast[sc][f]}"></div>`).join('')).join('')}</div>
+  <label><input type="checkbox" id="s_importAutoApprove" ${settings.importAutoApprove?'checked':''} style="width:auto">
+  Auto-approve imported alerts that exactly match an account/card last-4 (off = always review first; recommended)</label>
   <button class="btn" onclick="saveSettings()">Save settings</button></div>
   <div class="card"><h2>Supabase sync (optional)</h2>
   <p class="note">Stored on this device only. Paste your project URL and <strong>anon/public key</strong> —
@@ -634,12 +1206,15 @@ function viewSettings(){
   <div class="card"><h2>Audit log</h2>${audit.length?audit.slice(0,40).map(a=>
     `<div class="row"><span>${esc(a.at.slice(0,16).replace('T',' '))} · ${esc(a.action)}</span>
     <span class="note">${esc(a.detail)}</span></div>`).join(''):'<p class="note">No activity yet.</p>'}</div>`;}
-function saveSettings(){SETTING_FIELDS.forEach(([k,l,t])=>{
+function saveSettings(){const oldRate=settings.aedRate;
+  SETTING_FIELDS.forEach(([k,l,t])=>{
     const v=document.getElementById('s_'+k).value;
     settings[k]=t==='number'?C.num(v):v;});
   ['conservative','realistic','optimistic'].forEach(sc=>
     ['salary','waypointProfit','monthlyExpenses'].forEach(f=>{
       settings.forecast[sc][f]=C.num(document.getElementById('fc_'+sc+'_'+f).value);}));
+  settings.importAutoApprove=document.getElementById('s_importAutoApprove').checked;
+  if(settings.aedRate!==oldRate)settings.aedRateUpdatedAt=new Date().toISOString().slice(0,10);
   logAudit('settings','updated');persist();toast('Settings saved');render();}
 function saveSupa(){settings.supabaseUrl=document.getElementById('supaUrl').value.trim();
   settings.supabaseAnonKey=document.getElementById('supaKey').value.trim();
@@ -673,11 +1248,27 @@ function applyImport(mode){if(!pendingImport)return;
   logAudit('backup-import',mode+' '+pendingImport.records.length+' records');
   pendingImport=null;persist();toast('Import complete');render();}
 function loadDemo(){const d=new Date().toISOString().slice(0,10);
+  const demoAed=upsertRecord({collection:'accounts',demo:true,nickname:'Demo UAE account',
+    bankName:'Demo Bank',name:'Demo UAE account',type:'salary',currency:'AED',
+    openingBalance:2000,openingDate:d,includeInNetWorth:true,isPrimary:true,isSalaryAccount:true});
+  const demoInr=upsertRecord({collection:'accounts',demo:true,nickname:'Demo India account',
+    bankName:'Demo Bank',name:'Demo India account',type:'savings',currency:'INR',
+    openingBalance:10000,openingDate:d,includeInNetWorth:true,isPrimary:true});
+  upsertRecord({collection:'transfers',demo:true,title:'Demo remittance',date:d,
+    fromAccountId:demoAed.id,toAccountId:demoInr.id,sentAmount:500,sentCurrency:'AED',
+    receivedAmount:12000,receivedCurrency:'INR',rate:settings.aedRate,feeAmount:10,feeCurrency:'AED'});
   [['transactions',{title:'Demo: groceries',type:'expense',category:'Food',date:d,currency:'INR',amountOriginal:2500,amountINR:2500,amount:2500}],
    ['waypoint',{title:'Demo: Thailand package',kind:'revenue',status:'received',date:d,amount:45000}],
    ['waypoint',{title:'Demo: supplier cost',kind:'cost',status:'paid',date:d,amount:36000}],
    ['calendar',{title:'Demo: rent due',date:d,amount:12000,kind:'bill'}]
   ].forEach(([col,r])=>upsertRecord(Object.assign({collection:col,demo:true},r)));
+  const demoCard=upsertRecord({collection:'cards',demo:true,kind:'credit',issuer:'Demo Bank',
+    nickname:'Demo card',currency:'AED',limit:5000,statementDay:1,dueDay:21,minDuePct:5,openingOutstanding:0});
+  upsertRecord({collection:'cardTransactions',demo:true,kind:'purchase',cardId:demoCard.id,
+    date:d,amount:300,currency:'AED',merchant:'Demo store'});
+  const demoGold=alive('goldHoldings')[0];
+  if(demoGold)upsertRecord({collection:'goldPurchases',demo:true,holdingId:demoGold.id,
+    date:d,grams:1,amount:250,currency:'AED',notes:'Demo gold purchase'});
   toast('Demo data loaded (labelled “demo”)');render();}
 function removeDemo(){records.filter(r=>r.demo&&!r.deleted_at).forEach(r=>deleteRecord(r.id));
   toast('Demo data removed');render();}
@@ -688,13 +1279,14 @@ function viewSearch(){const q=searchQ.toLowerCase();
     `<div class="row"><span><span class="tag">${esc(r.collection)}</span> ${esc(r.title||r.name||r.id)}</span>
     <span>${r.amount!=null?inr(r.amount):''}</span></div>`).join('')
     :'<p class="note">No matches.</p>'}</div>`;}
-const VIEWS={dashboard:viewDashboard,transactions:viewTransactions,income:viewIncome,
+const VIEWS={dashboard:viewDashboard,accounts:viewAccounts,cards:viewCards,gold:viewGold,inbox:viewInbox,transactions:viewTransactions,income:viewIncome,
  expenses:viewExpenses,budget:viewBudget,calendar:viewCalendar,goals:viewGoals,
  networth:viewNetWorth,waypoint:viewWaypoint,property:viewProperty,marriage:viewMarriage,
  emergency:viewEmergency,relocation:viewRelocation,compare:viewCompare,forecast:viewForecast,
  insights:viewInsights,reports:viewReports,settings:viewSettings};
 function render(){renderNav();
   document.getElementById('view').innerHTML=searchQ?viewSearch():(VIEWS[route]||viewDashboard)();
+  if(document.getElementById('convAmt'))convCalc();
   renderSyncPill();}
 function applyTheme(){const dark=settings.theme==='dark'||
   (settings.theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);
@@ -705,10 +1297,28 @@ document.getElementById('themeBtn').onclick=()=>{
 document.getElementById('syncPill').onclick=()=>{if(supaConfigured()&&syncState.session)syncNow();else go('settings');};
 document.getElementById('quickAdd').onclick=()=>openModal(`<h2>Quick add</h2>
   <button class="btn" onclick="closeModal();editTxn()">Transaction</button>
+  <button class="btn" onclick="closeModal();editTransfer()">Transfer / remittance</button>
+  <button class="btn" onclick="closeModal();editAccount()">Bank account</button>
   <button class="btn" onclick="closeModal();editIncome()">Income</button>
+  <button class="btn" onclick="closeModal();editCardPayment()">Card / Tabby payment</button>
+  <button class="btn" onclick="closeModal();editGoldPurchase()">Gold purchase</button>
+  <button class="btn" onclick="closeModal();go('inbox')">Import email alerts</button>
   <button class="btn" onclick="closeModal();editWaypoint()">Waypoint</button>
   <button class="btn" onclick="closeModal();editCal()">Calendar item</button>
   <button class="btn ghost" onclick="closeModal()">Cancel</button>`);
 document.getElementById('globalSearch').addEventListener('input',e=>{
   searchQ=e.target.value.trim();render();});
+seedGoldHoldings();
 applyTheme();persist();render();
+function seedGoldHoldings(){
+  if(alive('goldHoldings').length)return;
+  const seeds=[
+   {id:'11111111-1111-4111-8111-111111111111',source:'O Gold (app)',currency:'AED',purity:'24K',goalTag:'investment',includeInNetWorth:true},
+   {id:'22222222-2222-4222-8222-222222222222',source:'Malabar Gold',currency:'AED',purity:'22K',goalTag:'investment',includeInNetWorth:true,
+     notes:'Gold programme — enter grams bought and total paid so far. Do not guess.'},
+   {id:'33333333-3333-4333-8333-333333333333',source:'Dia Gold (local/offline)',currency:'INR',purity:'22K',goalTag:'investment',includeInNetWorth:true},
+   {id:'44444444-4444-4444-8444-444444444444',source:'Marriage gold (existing)',currency:'INR',purity:'22K',goalTag:'marriage',includeInNetWorth:false,
+     openingGrams:C.num(settings.goldGrams),notes:'Kept separate from cash and from the marriage cash budget.'}];
+  seeds.forEach(x=>upsertRecord(Object.assign({collection:'goldHoldings',
+    openingGrams:0,openingInvested:0,ratePerGram:0},x)));
+}
