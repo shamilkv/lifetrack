@@ -9,7 +9,7 @@ let records=load(LS.records,[])||[];
 let queue=load(LS.queue,[])||[];
 let audit=load(LS.audit,[])||[];
 let syncState=load(LS.sync,{lastSync:null,session:null})||{lastSync:null,session:null};
-let route='dashboard',searchQ='';
+let route='daily',searchQ='';
 function load(k,f){try{const v=localStorage.getItem(k);return v?JSON.parse(v):f;}catch(e){return f;}}
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){toast('Storage full: '+e.message);}}
 function persist(){save(LS.settings,settings);save(LS.records,records);save(LS.queue,queue);
@@ -159,17 +159,24 @@ async function syncNow(){
 window.addEventListener('online',renderSyncPill);
 window.addEventListener('offline',renderSyncPill);
 /* ---- navigation / shared UI ---- */
-const NAV=[['dashboard','⌂ Home'],['accounts','▣ Accounts'],['cards','💳 Cards'],['gold','✦ Gold'],['inbox','📥 Inbox'],['transactions','⇄ Txns'],['income','↓ Income'],
+const NAV=[['daily','📅 Daily'],['stats','📊 Stats'],['dashboard','⌂ Home'],['accounts','▣ Accounts'],['cards','💳 Cards'],['gold','✦ Gold'],['inbox','📥 Inbox'],['transactions','⇄ Txns'],['income','↓ Income'],
 ['expenses','↑ Expenses'],['budget','▦ Budget'],['calendar','▤ Calendar'],
 ['goals','◎ Goals'],['networth','◈ Net Worth'],['waypoint','✈ Waypoint'],
 ['property','⌂ Property'],['marriage','♥ Marriage'],['emergency','⛨ Emergency'],
 ['relocation','➤ Relocation'],['compare','⇋ UAE vs Calicut'],['forecast','↗ Forecast'],
-['insights','✦ Insights'],['reports','▧ Reports'],['settings','⚙ Settings']];
+['insights','✦ Insights'],['reports','▧ Reports'],['settings','⚙ Settings'],['more','☰ More']];
 function go(r){route=r;render();window.scrollTo(0,0);}
+const BOTTOM_NAV=[['daily','📅','Daily'],['stats','📊','Stats'],['accounts','🏦','Accounts'],['more','☰','More']];
 function renderNav(){const html=NAV.map(([r,l])=>
   `<button class="${route===r?'active':''}" onclick="go('${r}')">${l}</button>`).join('');
   document.getElementById('sideNav').innerHTML=html;
-  document.getElementById('bottomNav').innerHTML=html;}
+  const moreActive=!['daily','stats','accounts'].includes(route);
+  const item=([r,icon,label])=>`<button class="${(r==='more'?moreActive:route===r)?'active':''}"
+    onclick="go('${r}')"><span class="bn-icon">${icon}</span><span>${label}</span></button>`;
+  document.getElementById('bottomNav').innerHTML=
+    item(BOTTOM_NAV[0])+item(BOTTOM_NAV[1])+
+    `<button class="bn-add" aria-label="Add transaction" onclick="openAddSheet()">＋</button>`+
+    item(BOTTOM_NAV[2])+item(BOTTOM_NAV[3]);}
 function bar(pct,cls){return `<div class="bar ${cls||''}"><i style="width:${C.clamp(pct,0,100)}%"></i></div>`;}
 function kpi(label,value,note){return `<div class="card"><div class="label">${label}</div>
   <div class="kpi">${value}</div><div class="note">${note||''}</div></div>`;}
@@ -211,6 +218,230 @@ function delBtn(id){return `<button class="btn small danger" onclick="if(confirm
 function monthKey(d){return String(d||'').slice(0,7);}
 function thisMonth(){return new Date().toISOString().slice(0,7);}
 function txnINR(r){return C.num(r.amountINR!=null?r.amountINR:r.amount);}
+
+/* ---- Money Manager-style UI: Daily calendar / Stats / Add sheet / More ---- */
+const CAT_ICONS={'food':'🍔','groceries':'🛒','transport':'🚕','travel':'✈️','shopping':'🛍️',
+ 'bills':'🧾','utilities':'💡','electricity':'💡','rent':'🏠','home':'🏠','family':'👨‍👩‍👧',
+ 'health':'🏥','medical':'🏥','education':'🎓','entertainment':'🎬','salary':'💼','income':'💰',
+ 'business':'💼','waypoint':'✈️','gold':'✦','card':'💳','tabby':'💳','chit':'🏦','savings':'🐷',
+ 'marriage':'♥','property':'⌂','emergency':'⛨','gift':'🎁','personal':'👤','phone':'📱',
+ 'fuel':'⛽','clothing':'👕','other':'•'};
+function catIcon(cat){const k=String(cat||'').toLowerCase();
+  for(const key in CAT_ICONS)if(k.includes(key))return CAT_ICONS[key];return '•';}
+const EXPENSE_CATS=['Food','Groceries','Transport','Shopping','Bills','Family','Health',
+ 'Travel','Personal','Home','Education','Entertainment','Other'];
+const INCOME_CATS=['Salary','Business','Waypoint','Gift','Interest','Other income'];
+let calMonth=thisMonth(),calDay=new Date().toISOString().slice(0,10);
+function monthLabel(mk){const[y,m]=mk.split('-').map(Number);
+  return new Date(y,m-1,1).toLocaleDateString('en-GB',{month:'long',year:'numeric'});}
+function shiftMonth(mk,n){const[y,m]=mk.split('-').map(Number);
+  const d=new Date(y,m-1+n,1);
+  return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
+function calNav(n){calMonth=shiftMonth(calMonth,n);render();}
+function calPick(day){calDay=day;render();}
+function monthTxns(mk){return alive('transactions').filter(r=>monthKey(r.date)===mk);}
+function dayTotals(list){const map={};
+  list.forEach(r=>{const d=String(r.date||'').slice(0,10);
+    map[d]=map[d]||{inc:0,exp:0};
+    if(r.type==='income')map[d].inc+=txnINR(r);else if(r.type==='expense')map[d].exp+=txnINR(r);});
+  return map;}
+function shortAmt(v){v=Math.round(v);if(Math.abs(v)>=100000)return (v/100000).toFixed(1).replace(/\.0$/,'')+'L';
+  if(Math.abs(v)>=1000)return (v/1000).toFixed(1).replace(/\.0$/,'')+'k';return String(v);}
+function txnRow(r){const inc=r.type==='income';
+  return `<button class="txn-row" onclick="editTxn('${r.id}')">
+    <span class="txn-icon ${inc?'inc':'exp'}">${catIcon(r.category)}</span>
+    <span class="txn-main"><strong>${esc(r.title||r.category||'Transaction')}</strong>
+    <small>${esc(r.category||'')}${r.accountId?' · '+esc(accountName(r.accountId)):''}${r.cardId?' · card':''}${r.demo?' · demo':''}</small></span>
+    <span class="txn-amt ${inc?'inc':'exp'}">${inc?'+':'−'}${inr(txnINR(r))}
+    ${r.currency==='AED'?`<small>${aed(r.amountOriginal)}</small>`:''}</span></button>`;}
+function viewDaily(){
+  const list=monthTxns(calMonth);
+  const inc=list.filter(r=>r.type==='income').reduce((s,r)=>s+txnINR(r),0);
+  const exp=list.filter(r=>r.type==='expense').reduce((s,r)=>s+txnINR(r),0);
+  const totals=dayTotals(list);
+  const[y,m]=calMonth.split('-').map(Number);
+  const firstDow=new Date(y,m-1,1).getDay(),days=new Date(y,m,0).getDate();
+  const today=new Date().toISOString().slice(0,10);
+  let cells=['Su','Mo','Tu','We','Th','Fr','Sa'].map(d=>`<div class="cal-dow">${d}</div>`).join('');
+  for(let i=0;i<firstDow;i++)cells+='<div class="cal-cell empty"></div>';
+  for(let d=1;d<=days;d++){const ds=calMonth+'-'+String(d).padStart(2,'0');
+    const t=totals[ds]||{inc:0,exp:0};
+    cells+=`<button class="cal-cell${ds===calDay?' sel':''}${ds===today?' today':''}" onclick="calPick('${ds}')">
+      <span class="cal-num">${d}</span>
+      ${t.inc?`<span class="cal-inc">${shortAmt(t.inc)}</span>`:''}
+      ${t.exp?`<span class="cal-exp">${shortAmt(t.exp)}</span>`:''}</button>`;}
+  const dayList=list.filter(r=>String(r.date).slice(0,10)===calDay)
+    .sort((a,b)=>String(b.updated_at||'').localeCompare(String(a.updated_at||'')));
+  const dt=totals[calDay]||{inc:0,exp:0};
+  const acct=C.accountsSummary(records,settings);
+  return `<div class="mm-head">
+    <button class="mm-arrow" onclick="calNav(-1)" aria-label="Previous month">‹</button>
+    <h1>${monthLabel(calMonth)}</h1>
+    <button class="mm-arrow" onclick="calNav(1)" aria-label="Next month">›</button></div>
+  <div class="mm-summary card">
+    <div><span class="label">Income</span><strong class="inc">${inr(inc)}</strong></div>
+    <div><span class="label">Expenses</span><strong class="exp">${inr(exp)}</strong></div>
+    <div><span class="label">Total</span><strong class="${inc-exp<0?'exp':''}">${inr(inc-exp)}</strong></div>
+  </div>
+  <div class="card cal-card"><div class="cal-grid">${cells}</div>
+    <p class="note cal-legend"><span class="inc">■ income</span> <span class="exp">■ expense</span> · amounts in ₹ (AED converted at frozen rate)</p></div>
+  <div class="card"><div class="row"><h2>${new Date(calDay+'T00:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'})}</h2>
+    <span class="note">${dt.inc?'<span class="inc">+'+inr(dt.inc)+'</span> ':''}${dt.exp?'<span class="exp">−'+inr(dt.exp)+'</span>':''}</span></div>
+    ${dayList.length?dayList.map(txnRow).join('')
+      :'<p class="note">No transactions this day. Tap ＋ below to add one.</p>'}
+    <button class="btn ghost mm-add-day" onclick="openAddSheet('expense','${calDay}')">＋ Add for this day</button></div>
+  ${acct.hasActiveAccounts?`<div class="card"><div class="row"><h2>Accounts</h2>
+      <button class="btn small ghost" onclick="go('accounts')">See all</button></div>
+    ${acct.rows.filter(r=>!r.account.archived).slice(0,4).map(r=>`<div class="row acct-mini">
+      <span>${esc(accountLabel(r.account))}</span><strong>${money(r.balance,r.account.currency)}</strong></div>`).join('')}
+    <div class="row"><span><strong>Combined</strong></span><strong>${inr(acct.combinedINR)}</strong></div></div>`
+    :`<div class="card"><h2>🏦 Add your bank accounts</h2>
+      <p class="note">Add each AED and INR account with today's balance for live totals.</p>
+      <button class="btn" onclick="editAccount()">＋ Add bank account</button></div>`}
+  ${suggestionsCard(2)}`;
+}
+let statsMonth=thisMonth(),statsType='expense';
+function statsNav(n){statsMonth=shiftMonth(statsMonth,n);render();}
+function statsSetType(t){statsType=t;render();}
+function viewStats(){
+  const list=monthTxns(statsMonth).filter(r=>r.type===statsType);
+  const byCat={};list.forEach(r=>{const c=r.category||'Other';
+    byCat[c]=(byCat[c]||0)+txnINR(r);});
+  const entries=Object.entries(byCat).sort((a,b)=>b[1]-a[1]);
+  const total=entries.reduce((s,e)=>s+e[1],0);
+  const colors=['#0e9f6e','#2563eb','#dc2626','#d97706','#7c3aed','#0891b2','#db2777','#65a30d','#475569','#b45309'];
+  let acc=0;const R=70,CIRC=2*Math.PI*R;
+  const donut=entries.length?`<svg class="donut" viewBox="0 0 180 180">
+    ${entries.map((e,i)=>{const frac=total?e[1]/total:0;
+      const seg=`<circle cx="90" cy="90" r="${R}" fill="none" stroke="${colors[i%colors.length]}"
+        stroke-width="26" stroke-dasharray="${(frac*CIRC).toFixed(1)} ${CIRC.toFixed(1)}"
+        stroke-dashoffset="${(-acc*CIRC).toFixed(1)}" transform="rotate(-90 90 90)"/>`;
+      acc+=frac;return seg;}).join('')}
+    <text x="90" y="86" text-anchor="middle" class="donut-total">${inr(total)}</text>
+    <text x="90" y="106" text-anchor="middle" class="donut-sub">${statsType==='income'?'income':'expenses'}</text></svg>`
+    :'<p class="note">No '+statsType+' recorded this month yet.</p>';
+  const months=[];for(let i=5;i>=0;i--){const mk=shiftMonth(statsMonth,-i);
+    const l=monthTxns(mk);
+    months.push({mk,label:monthLabel(mk).slice(0,3),
+      inc:l.filter(r=>r.type==='income').reduce((s,r)=>s+txnINR(r),0),
+      exp:l.filter(r=>r.type==='expense').reduce((s,r)=>s+txnINR(r),0)});}
+  const maxM=Math.max(...months.map(x=>Math.max(x.inc,x.exp)),1);
+  return `<div class="mm-head">
+    <button class="mm-arrow" onclick="statsNav(-1)" aria-label="Previous month">‹</button>
+    <h1>${monthLabel(statsMonth)}</h1>
+    <button class="mm-arrow" onclick="statsNav(1)" aria-label="Next month">›</button></div>
+  <div class="seg">
+    <button class="${statsType==='expense'?'active':''}" onclick="statsSetType('expense')">Expenses</button>
+    <button class="${statsType==='income'?'active':''}" onclick="statsSetType('income')">Income</button></div>
+  <div class="card stats-card">${donut}
+    ${entries.map((e,i)=>`<div class="row cat-row">
+      <span><span class="dot" style="background:${colors[i%colors.length]}"></span>
+      ${catIcon(e[0])} ${esc(e[0])}</span>
+      <span><strong>${inr(e[1])}</strong> <span class="note">${total?Math.round(e[1]/total*100):0}%</span></span></div>
+      ${bar(total?e[1]/total*100:0)}`).join('')}</div>
+  <div class="card"><h2>Last 6 months</h2>
+    <div class="month-bars">${months.map(x=>`<div class="mb-col">
+      <div class="mb-bars">
+        <i class="mb-inc" style="height:${Math.max(2,x.inc/maxM*100)}%" title="Income ${inr(x.inc)}"></i>
+        <i class="mb-exp" style="height:${Math.max(2,x.exp/maxM*100)}%" title="Expenses ${inr(x.exp)}"></i></div>
+      <span>${x.label}</span><small class="${x.inc-x.exp<0?'exp':'inc'}">${shortAmt(x.inc-x.exp)}</small></div>`).join('')}</div>
+    <p class="note cal-legend"><span class="inc">■ income</span> <span class="exp">■ expenses</span> · net below each month</p></div>`;
+}
+function viewMore(){
+  const items=[['dashboard','⌂','Home dashboard','Net worth, targets, upcoming'],
+   ['cards','💳','Cards & Tabby','Limits, dues, repayments'],
+   ['gold','✦','Gold','O Gold · Malabar · Dia Gold · marriage'],
+   ['inbox','📥','Import inbox','Paste bank / card / Tabby alerts'],
+   ['transactions','⇄','All transactions','Full list, AED frozen rates'],
+   ['income','↓','Income planner','Expected vs received'],
+   ['expenses','↑','Expenses','By category'],
+   ['budget','▦','Monthly budget','Plan vs actual'],
+   ['calendar','▤','Financial calendar','Planned payments & dues'],
+   ['goals','◎','Savings goals','Allocations without double-counting'],
+   ['networth','◈','Net worth','Assets − liabilities'],
+   ['waypoint','✈','Waypoint business','Revenue, costs, net profit'],
+   ['property','⌂','Property & home loan','EMI, funding gap, checklist'],
+   ['marriage','♥','Marriage planner','Budget and gold kept separate'],
+   ['emergency','⛨','Emergency fund','Target and health'],
+   ['relocation','➤','Relocation planner','UAE → Calicut checklist'],
+   ['compare','⇋','UAE vs Calicut','Disposable savings compared'],
+   ['forecast','↗','Forecast & scenarios','24-month outlook'],
+   ['insights','✦','Insights','Suggestions with reasons'],
+   ['reports','▧','Reports & backup','CSV, PDF print, export/import'],
+   ['settings','⚙','Settings & sync','Supabase login, rates, theme']];
+  return `<h1>More</h1><p class="sub">Everything else in LifeTrack — daily tracking stays on the Daily tab.</p>
+  <div class="card more-card">${items.map(([r,icon,t,sub])=>
+    `<button class="more-row" onclick="go('${r}')"><span class="txn-icon">${icon}</span>
+     <span class="txn-main"><strong>${t}</strong><small>${sub}</small></span><span class="more-chev">›</span></button>`).join('')}</div>`;
+}
+/* Fast add sheet (Expense / Income / Transfer) */
+let addCtx={type:'expense',category:'Food',currency:'INR'};
+function openAddSheet(type,date){
+  addCtx={type:type||'expense',category:(type==='income'?'Salary':'Food'),
+    currency:'INR',date:date||new Date().toISOString().slice(0,10)};
+  renderAddSheet();
+  setTimeout(()=>{const el=document.getElementById('addAmt');if(el)el.focus();},60);
+}
+function addSetType(t){addCtx.type=t;
+  addCtx.category=t==='income'?'Salary':'Food';renderAddSheet();}
+function addSetCat(c){addCtx.category=c;renderAddSheet(true);}
+function addSetCur(c){addCtx.currency=c;renderAddSheet(true);}
+function renderAddSheet(keepAmt){
+  const prevAmt=keepAmt&&document.getElementById('addAmt')?document.getElementById('addAmt').value:'';
+  const prevNote=keepAmt&&document.getElementById('addNote')?document.getElementById('addNote').value:'';
+  const prevDate=keepAmt&&document.getElementById('addDate')?document.getElementById('addDate').value:addCtx.date;
+  const prevAcct=keepAmt&&document.getElementById('addAcct')?document.getElementById('addAcct').value:'';
+  const t=addCtx.type;
+  const cats=t==='income'?INCOME_CATS:EXPENSE_CATS;
+  const acctOpts=accountOptions(addCtx.currency);
+  const body=t==='transfer'
+    ?`<p class="note">Move money between your own accounts — including AED → INR remittance.
+       A transfer is never counted as income or expense.</p>
+       <button class="btn mm-save" onclick="closeModal();editTransfer()">Open transfer form</button>`
+    :`<label>Amount</label>
+      <div class="amt-wrap"><span>${addCtx.currency==='AED'?'AED':'₹'}</span>
+        <input id="addAmt" type="number" inputmode="decimal" placeholder="0" value="${esc(prevAmt)}"></div>
+      <div class="seg seg-small">
+        <button class="${addCtx.currency==='INR'?'active':''}" onclick="addSetCur('INR')">₹ INR</button>
+        <button class="${addCtx.currency==='AED'?'active':''}" onclick="addSetCur('AED')">AED</button></div>
+      <label>Category</label>
+      <div class="cat-grid">${cats.map(c=>`<button class="cat-cell${addCtx.category===c?' sel':''}"
+        onclick="addSetCat('${c}')"><span>${catIcon(c)}</span><small>${c}</small></button>`).join('')}</div>
+      <label>Account</label>
+      <select id="addAcct">${acctOpts.map(o=>`<option value="${esc(o.value)}"
+        ${String(o.value)===String(prevAcct)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>
+      <div class="form-grid">
+        <div><label>Date</label><input id="addDate" type="date" value="${esc(prevDate)}"></div>
+        <div><label>Note (optional)</label><input id="addNote" type="text" placeholder="e.g. Lunch, salary…"
+          value="${esc(prevNote)}"></div></div>
+      <button class="btn mm-save ${t==='income'?'save-inc':'save-exp'}" onclick="submitAddSheet()">
+        Save ${t}</button>`;
+  openModal(`<div class="seg">
+      <button class="${t==='expense'?'active':''}" onclick="addSetType('expense')">Expense</button>
+      <button class="${t==='income'?'active':''}" onclick="addSetType('income')">Income</button>
+      <button class="${t==='transfer'?'active':''}" onclick="addSetType('transfer')">Transfer</button></div>
+    ${body}
+    <div class="row add-more">
+      <button class="btn small ghost" onclick="closeModal();editTxn()">Detailed form</button>
+      <button class="btn small ghost" onclick="closeModal();editCardPayment()">Card payment</button>
+      <button class="btn small ghost" onclick="closeModal();go('inbox')">Import alerts</button>
+      <button class="btn small ghost" onclick="closeModal()">Cancel</button></div>`);
+}
+function submitAddSheet(){
+  const amt=C.num(document.getElementById('addAmt').value);
+  if(!(amt>0)){toast('Enter an amount');return;}
+  const date=document.getElementById('addDate').value||new Date().toISOString().slice(0,10);
+  const note=document.getElementById('addNote').value.trim();
+  const accountId=document.getElementById('addAcct').value;
+  const rec={collection:'transactions',type:addCtx.type,
+    title:note||addCtx.category,category:addCtx.category,date,
+    currency:addCtx.currency,amountOriginal:amt,aedRate:settings.aedRate,
+    accountId,cardId:'',notes:note};
+  txnSave(rec);upsertRecord(rec);closeModal();
+  calMonth=monthKey(date);calDay=date;
+  toast((addCtx.type==='income'?'Income':'Expense')+' saved ✓');
+  if(route!=='daily')route='daily';render();
+}
 /* ---- Dashboard ---- */
 function viewDashboard(){
   const txns=alive('transactions'),m=thisMonth();
@@ -1279,13 +1510,13 @@ function viewSearch(){const q=searchQ.toLowerCase();
     `<div class="row"><span><span class="tag">${esc(r.collection)}</span> ${esc(r.title||r.name||r.id)}</span>
     <span>${r.amount!=null?inr(r.amount):''}</span></div>`).join('')
     :'<p class="note">No matches.</p>'}</div>`;}
-const VIEWS={dashboard:viewDashboard,accounts:viewAccounts,cards:viewCards,gold:viewGold,inbox:viewInbox,transactions:viewTransactions,income:viewIncome,
+const VIEWS={daily:viewDaily,stats:viewStats,more:viewMore,dashboard:viewDashboard,accounts:viewAccounts,cards:viewCards,gold:viewGold,inbox:viewInbox,transactions:viewTransactions,income:viewIncome,
  expenses:viewExpenses,budget:viewBudget,calendar:viewCalendar,goals:viewGoals,
  networth:viewNetWorth,waypoint:viewWaypoint,property:viewProperty,marriage:viewMarriage,
  emergency:viewEmergency,relocation:viewRelocation,compare:viewCompare,forecast:viewForecast,
  insights:viewInsights,reports:viewReports,settings:viewSettings};
 function render(){renderNav();
-  document.getElementById('view').innerHTML=searchQ?viewSearch():(VIEWS[route]||viewDashboard)();
+  document.getElementById('view').innerHTML=searchQ?viewSearch():(VIEWS[route]||viewDaily)();
   if(document.getElementById('convAmt'))convCalc();
   renderSyncPill();}
 function applyTheme(){const dark=settings.theme==='dark'||
@@ -1295,17 +1526,7 @@ document.getElementById('themeBtn').onclick=()=>{
   settings.theme=document.documentElement.dataset.theme==='dark'?'light':'dark';
   persist();applyTheme();};
 document.getElementById('syncPill').onclick=()=>{if(supaConfigured()&&syncState.session)syncNow();else go('settings');};
-document.getElementById('quickAdd').onclick=()=>openModal(`<h2>Quick add</h2>
-  <button class="btn" onclick="closeModal();editTxn()">Transaction</button>
-  <button class="btn" onclick="closeModal();editTransfer()">Transfer / remittance</button>
-  <button class="btn" onclick="closeModal();editAccount()">Bank account</button>
-  <button class="btn" onclick="closeModal();editIncome()">Income</button>
-  <button class="btn" onclick="closeModal();editCardPayment()">Card / Tabby payment</button>
-  <button class="btn" onclick="closeModal();editGoldPurchase()">Gold purchase</button>
-  <button class="btn" onclick="closeModal();go('inbox')">Import email alerts</button>
-  <button class="btn" onclick="closeModal();editWaypoint()">Waypoint</button>
-  <button class="btn" onclick="closeModal();editCal()">Calendar item</button>
-  <button class="btn ghost" onclick="closeModal()">Cancel</button>`);
+document.getElementById('quickAdd').onclick=()=>openAddSheet();
 document.getElementById('globalSearch').addEventListener('input',e=>{
   searchQ=e.target.value.trim();render();});
 seedGoldHoldings();

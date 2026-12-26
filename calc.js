@@ -387,7 +387,7 @@ function stressTests(settings){
   const mk=(label,income)=>({label,income:round2(income),emi:pay,expenses:exp,
     surplus:round2(income-pay-exp),emiPct:income>0?round2(pay/income*100):0,
     warn:income>0&&pay/income>0.4});
-  return [mk('Salary only (confirmed ₹50,000)',settings.skyDaysConfirmed),
+  return [mk('Salary only (confirmed)',settings.skyDaysConfirmed),
     mk('Salary + Waypoint target',num(settings.skyDaysConfirmed)+num(settings.waypointTarget)),
     mk('Zero business income',settings.skyDaysConfirmed)];
 }

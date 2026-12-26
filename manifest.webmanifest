@@ -1,4 +1,4 @@
-{"name":"LifeTrack","short_name":"LifeTrack","description":"Personal finance: UAE to Calicut, home, marriage, Waypoint.",
+{"name":"LifeTrack","short_name":"LifeTrack","description":"Personal finance and life planning.",
 "start_url":".","scope":".","display":"standalone","orientation":"portrait",
 "background_color":"#0a1f3d","theme_color":"#0a1f3d",
 "icons":[{"src":"icons/icon-192.png","sizes":"192x192","type":"image/png","purpose":"any maskable"},
