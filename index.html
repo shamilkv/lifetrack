@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LifeTrack</title>
+<meta name="theme-color" content="#0a1f3d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LifeTrack">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head><body>
+<header id="topbar">
+  <div class="brand"><span class="logo">◈</span><div><strong>LifeTrack</strong><small id="subtitle">Plan Better. Track Everything.</small></div></div>
+  <div class="top-actions">
+    <input id="globalSearch" type="search" placeholder="Search records…" aria-label="Search">
+    <button id="syncPill" class="pill" title="Sync status">Local only</button>
+    <button id="themeBtn" class="icon-btn" aria-label="Theme">◐</button>
+  </div>
+</header>
+<nav id="sideNav" aria-label="Main"></nav>
+<main id="view" tabindex="-1"></main>
+<nav id="bottomNav" aria-label="Mobile"></nav>
+<button id="quickAdd" aria-label="Quick add">＋</button>
+<div id="modalRoot"></div>
+<div id="toast" role="status"></div>
+<script src="calc.js"></script>
+<script src="app.js"></script>
+<script>
+if('serviceWorker' in navigator && location.protocol.startsWith('http')){
+  navigator.serviceWorker.register('sw.js').catch(function(){});
+}
+</script>
+</body></html>
